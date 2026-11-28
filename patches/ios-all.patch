@@ -2072,6 +2072,23 @@ index 026382e..9289a31 100644
              Route::Sneak
                  if self.settings.controller.toggle_sneak && !self.settings.toggle_crouch =>
              {
+diff --git a/crates/horizon-client/src/game/interface/play_input.rs b/crates/horizon-client/src/game/interface/play_input.rs
+index 9f0fa37..0a913d0 100644
+--- a/crates/horizon-client/src/game/interface/play_input.rs
++++ b/crates/horizon-client/src/game/interface/play_input.rs
+@@ -286,6 +286,12 @@ impl Game<'_> {
+             return;
+         }
+         self.was_playing = playing;
++        // A screen opening or closing releases what the hardware held, as
++        // `KeyboardHandler.releaseAll` does for keys. Without this a mouse
++        // button whose release event was lost stays in `physical_buttons`, so
++        // `apply_touch_attack` keeps believing the mouse still holds attack and
++        // never clears the mining latch across the menu.
++        self.physical_buttons.clear();
+         let options = [
+             self.settings.toggle_crouch,
+             self.settings.toggle_sprint,
 diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
 index 16664ff..6e5ecd6 100644
 --- a/crates/horizon-client/src/game/interface/pointer_capture.rs
