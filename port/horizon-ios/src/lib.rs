@@ -110,6 +110,24 @@ pub extern "C" fn horizon_ios_set_text_input_hooks(
     let _ = (begin, end);
 }
 
+/// The shell's GameController state: the same `PadState` the touch controls
+/// inject, so a controller drives the engine's existing pad handling.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_gamepad(
+    buttons: u32,
+    lx: f32,
+    ly: f32,
+    rx: f32,
+    ry: f32,
+    lt: f32,
+    rt: f32,
+) {
+    #[cfg(target_os = "ios")]
+    horizon_client::entry::set_ios_gamepad(buttons, [lx, ly, rx, ry], [lt, rt]);
+    #[cfg(not(target_os = "ios"))]
+    let _ = (buttons, lx, ly, rx, ry, lt, rt);
+}
+
 /// Returns a NUL-terminated UTF-8 diagnostics string owned by this library.
 ///
 /// The pointer stays valid for the lifetime of the process.

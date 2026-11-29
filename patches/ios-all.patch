@@ -1707,7 +1707,7 @@ index 7b7a557..8b097d7 100644
  # DirectX 12 driver (`graphicsApi`, graphics.rs).
  wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
 diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
-index 78cfdee..b20da24 100644
+index 78cfdee..991c97d 100644
 --- a/crates/horizon-client/src/entry.rs
 +++ b/crates/horizon-client/src/entry.rs
 @@ -3,6 +3,9 @@
@@ -1739,7 +1739,7 @@ index 78cfdee..b20da24 100644
      Startup {
          launch,
          options,
-@@ -47,6 +54,86 @@ pub fn prepare() -> Startup {
+@@ -47,6 +54,113 @@ pub fn prepare() -> Startup {
      }
  }
  
@@ -1799,6 +1799,33 @@ index 78cfdee..b20da24 100644
 +    IOS_POINTER_HIDDEN.load(Ordering::SeqCst)
 +}
 +
++/// The controller the shell reads from GameController: the same `PadState`
++/// the touch controls inject. Zero when no controller is connected or idle.
++#[cfg(target_os = "ios")]
++static IOS_GAMEPAD: std::sync::Mutex<(u32, [f32; 4], [f32; 2])> =
++    std::sync::Mutex::new((0, [0.0; 4], [0.0; 2]));
++
++#[cfg(target_os = "ios")]
++pub fn set_ios_gamepad(buttons: u32, axes: [f32; 4], triggers: [f32; 2]) {
++    if let Ok(mut pad) = IOS_GAMEPAD.lock() {
++        *pad = (buttons, axes, triggers);
++    }
++}
++
++#[cfg(target_os = "ios")]
++pub fn ios_gamepad() -> Option<horizon_client_input::gamepad::PadState> {
++    let (buttons, axes, triggers) = *IOS_GAMEPAD.lock().ok()?;
++    let idle = buttons == 0
++        && axes.iter().all(|value| value.abs() < 0.01)
++        && triggers.iter().all(|value| *value < 0.01);
++    (!idle).then_some(horizon_client_input::gamepad::PadState {
++        buttons,
++        left: [axes[0], axes[1]],
++        right: [axes[2], axes[3]],
++        triggers,
++    })
++}
++
 +/// iOS startup: the app has no command line, so the shell supplies the resource
 +/// directory and the writable game directory. The synthetic command line is
 +/// accepted by the same parser the desktop executable uses.
@@ -1827,7 +1854,7 @@ index 78cfdee..b20da24 100644
  /// Cells cannot roll back: each copy merges all requesting rows, so stopping the whole
  /// start is how we ensure none of a refused mod's rows run.
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 55bd735..e24f8c0 100644
+index 55bd735..4ea24a4 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -1113,6 +1113,10 @@ struct Game<'a> {
@@ -1857,7 +1884,7 @@ index 55bd735..e24f8c0 100644
      frames: u64,
      /// The glint clock and options, read once per frame (game/interface/item_draw.rs).
      glint_frame: horizon_client::item_render::GlintFrame,
-@@ -4823,6 +4836,10 @@ impl Game<'_> {
+@@ -4823,8 +4836,26 @@ impl Game<'_> {
          self.frame_graph
              .draw(self.settings.horizon.overlay, &mut batch, &self.gui.atlas);
          self.draw_pad_over_hud(&mut batch);
@@ -1867,8 +1894,40 @@ index 55bd735..e24f8c0 100644
 +        }
          batch
      }
++    /// The game's own cursor on iOS, where the shell hides the system pointer.
++    /// Screens that return before `hud_layers` (the title, Debug Options) call
++    /// it so the pointer exists outside a world too.
++    pub(super) fn draw_hardware_mouse_cursor(&self, batch: &mut HudBatch) {
++        #[cfg(target_os = "ios")]
++        if self.ios_hardware_mouse {
++            let (x, y) = self.cursor;
++            batch.fill(&self.gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
++            batch.fill(&self.gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));
++        }
++        #[cfg(not(target_os = "ios"))]
++        let _ = batch;
++    }
++
      fn hud_layers(&mut self, size: [u32; 2]) -> HudBatch {
-@@ -5306,6 +5323,42 @@ impl Game<'_> {
+         self.input_hud_begin();
+         let mut batch = HudBatch::new(size, self.settings.gui_scale_inputs());
+@@ -4894,6 +4925,7 @@ impl Game<'_> {
+             self.draw_tutorial_toasts(&mut batch, false);
+             self.draw_pack_toasts(&mut batch, false);
+             self.draw_music_toast(&mut batch, false);
++            self.draw_hardware_mouse_cursor(&mut batch);
+             return batch;
+         }
+         if self.title.is_some() {
+@@ -4920,6 +4952,7 @@ impl Game<'_> {
+             self.draw_tutorial_toasts(&mut batch, false);
+             self.draw_pack_toasts(&mut batch, false);
+             self.draw_music_toast(&mut batch, false);
++            self.draw_hardware_mouse_cursor(&mut batch);
+             return batch;
+         }
+         let atlas_ptr: *const HudAtlas = &self.gui.atlas;
+@@ -5306,6 +5339,42 @@ impl Game<'_> {
          self.draw_studio_bars(&mut batch);
          if show_hud {
              self.draw_pad_guide(&mut batch, guide_from);
@@ -1911,7 +1970,7 @@ index 55bd735..e24f8c0 100644
          }
          batch
      }
-@@ -10262,6 +10315,32 @@ impl Game<'_> {
+@@ -10262,6 +10331,32 @@ impl Game<'_> {
                      horizon_client::spans::time("recover_device", || self.recover_device())?;
                      self.observe_fullscreen();
                      self.sync_ime();
@@ -1944,7 +2003,7 @@ index 55bd735..e24f8c0 100644
                      let now = Instant::now();
                      horizon_threads::work::tick_start();
                      let elapsed = now.duration_since(self.previous);
-@@ -10701,6 +10780,8 @@ impl<'a> Game<'a> {
+@@ -10701,6 +10796,8 @@ impl<'a> Game<'a> {
              unclaimed_modifiers: None,
              focus_after_run: None,
              ime_allowed: false,
@@ -1953,7 +2012,7 @@ index 55bd735..e24f8c0 100644
              ime_area: None,
              focus_lost: None,
              modifiers: winit::keyboard::ModifiersState::empty(),
-@@ -10741,6 +10822,20 @@ impl<'a> Game<'a> {
+@@ -10741,6 +10838,20 @@ impl<'a> Game<'a> {
              previous: now,
              last_input: now,
              pad: Default::default(),
@@ -2904,10 +2963,10 @@ index ee73abf..3704fed 100644
      pub(super) fn facts(&self) -> &BlockFacts {
          &self.core.facts
 diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
-index 6a86a75..57db634 100644
+index 6a86a75..23a0654 100644
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -312,9 +312,33 @@ impl Game<'_> {
+@@ -312,9 +312,37 @@ impl Game<'_> {
          }
          horizon_client::spans::time("server_packs", || self.tick_server_packs());
          horizon_client::spans::time("control", || self.poll_control(event_loop));
@@ -2936,12 +2995,16 @@ index 6a86a75..57db634 100644
 +            self.touch.clear();
 +            self.pad.inject_state(Default::default());
 +        }
++        #[cfg(target_os = "ios")]
++        if let Some(controller) = crate::entry::ios_gamepad() {
++            self.pad.inject_state(controller);
++        }
 +        let attack_clicked = self.apply_touch_key_events();
 +        self.apply_touch_attack(touch_attack, attack_clicked);
          horizon_client::spans::time("pads", || self.poll_pads(event_loop));
          self.settle_after_run(event_loop);
          self.pause_if_inactive();
-@@ -326,9 +350,13 @@ impl Game<'_> {
+@@ -326,9 +354,13 @@ impl Game<'_> {
              return;
          }
          if let Some(w) = &self.window {
@@ -2956,7 +3019,7 @@ index 6a86a75..57db634 100644
                  let id = w.id();
                  self.handle_window_event(
                      event_loop,
-@@ -351,11 +379,21 @@ impl Game<'_> {
+@@ -351,11 +383,21 @@ impl Game<'_> {
          }
          // Consume the last frame's result: a hidden compositor may stop sending
          // redraws altogether, leaving a successful result stale indefinitely.
@@ -2980,7 +3043,7 @@ index 6a86a75..57db634 100644
      }
  }
  
-@@ -417,6 +455,8 @@ impl ApplicationHandler for Game<'_> {
+@@ -417,6 +459,8 @@ impl ApplicationHandler for Game<'_> {
          self.resize_state = Some(self.resize_state_of(window.inner_size()));
          self.window = Some(window);
          self.ime_allowed = false;
@@ -2989,7 +3052,7 @@ index 6a86a75..57db634 100644
          self.ime_area = None;
          self.apply_settings();
          self.previous = Instant::now();
-@@ -437,14 +477,13 @@ impl ApplicationHandler for Game<'_> {
+@@ -437,14 +481,13 @@ impl ApplicationHandler for Game<'_> {
          };
          self.handle_window_event(event_loop, id, event, input_trace::InputOrigin::User);
          if let Some((event, modifiers)) = key {

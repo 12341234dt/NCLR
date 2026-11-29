@@ -32,6 +32,8 @@ extern void horizon_ios_hardware_mouse_button(int button, int pressed);
 extern void horizon_ios_hardware_mouse_scroll(double dx, double dy);
 extern void horizon_ios_text_commit(const char *text);
 extern void horizon_ios_set_text_input_hooks(void (*begin)(void), void (*end)(void));
+extern void horizon_ios_gamepad(unsigned int buttons, float lx, float ly,
+                                float rx, float ry, float lt, float rt);
 
 // The game owns the pointer (and draws its own cursor) for as long as the
 // engine runs; the launcher wants the system pointer back the moment it stops.
@@ -894,6 +896,8 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 @property (nonatomic, assign) BOOL hasAbsolutePixel;
 @property (nonatomic, assign) NSTimeInterval lastAbsoluteTime;
 @property (nonatomic, strong) NSTimer *buttonWatch;
+@property (nonatomic, strong) NSTimer *gamepadWatch;
+@property (nonatomic, strong) GCController *controller;
 + (instancetype)shared;
 - (void)start;
 - (void)stop;
@@ -972,7 +976,65 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
                                              userInfo:nil
                                               repeats:YES];
     [NSRunLoop.mainRunLoop addTimer:self.buttonWatch forMode:NSRunLoopCommonModes];
+    // A controller is read every frame: GCController exposes state, not a
+    // stream of edges like GCMouse, and the engine's pad handling wants the
+    // current sticks and buttons each frame.
+    [center addObserver:self selector:@selector(gamepadsChanged:)
+                   name:GCControllerDidConnectNotification object:nil];
+    [center addObserver:self selector:@selector(gamepadsChanged:)
+                   name:GCControllerDidDisconnectNotification object:nil];
+    [GCController startWirelessControllerDiscoveryWithCompletionHandler:nil];
+    self.gamepadWatch = [NSTimer timerWithTimeInterval:1.0 / 60.0
+                                                target:self
+                                              selector:@selector(pollGamepad:)
+                                              userInfo:nil
+                                               repeats:YES];
+    [NSRunLoop.mainRunLoop addTimer:self.gamepadWatch forMode:NSRunLoopCommonModes];
+    [self pollGamepad:nil];
     [self refreshDevices];
+}
+
+- (void)gamepadsChanged:(NSNotification *)note {
+    (void)note;
+    [self pollGamepad:nil];
+}
+
+/// The controller's state as the engine's `PadState` bit set: A, B, X, Y, the
+/// bumpers, both triggers, the menu and options buttons, the stick clicks and
+/// the D-pad, in the engine's `Button::ALL` order.
+- (void)pollGamepad:(NSTimer *)timer {
+    (void)timer;
+    GCController *pad = GCController.controllers.firstObject;
+    self.controller = pad;
+    GCExtendedGamepad *gamepad = pad.extendedGamepad;
+    if (!gamepad) {
+        horizon_ios_gamepad(0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+    uint32_t buttons = 0;
+    if (gamepad.buttonA.isPressed) buttons |= 1u << 0;
+    if (gamepad.buttonB.isPressed) buttons |= 1u << 1;
+    if (gamepad.buttonX.isPressed) buttons |= 1u << 2;
+    if (gamepad.buttonY.isPressed) buttons |= 1u << 3;
+    if (gamepad.leftShoulder.isPressed) buttons |= 1u << 4;
+    if (gamepad.rightShoulder.isPressed) buttons |= 1u << 5;
+    if (gamepad.leftTrigger.value > 0.1f) buttons |= 1u << 6;
+    if (gamepad.rightTrigger.value > 0.1f) buttons |= 1u << 7;
+    if (gamepad.buttonOptions.isPressed) buttons |= 1u << 8;
+    if (gamepad.buttonMenu.isPressed) buttons |= 1u << 9;
+    if (gamepad.leftThumbstickButton.isPressed) buttons |= 1u << 10;
+    if (gamepad.rightThumbstickButton.isPressed) buttons |= 1u << 11;
+    if (gamepad.dpad.up.isPressed) buttons |= 1u << 12;
+    if (gamepad.dpad.down.isPressed) buttons |= 1u << 13;
+    if (gamepad.dpad.left.isPressed) buttons |= 1u << 14;
+    if (gamepad.dpad.right.isPressed) buttons |= 1u << 15;
+    horizon_ios_gamepad(buttons,
+                        (float)gamepad.leftThumbstick.xAxis.value,
+                        (float)gamepad.leftThumbstick.yAxis.value,
+                        (float)gamepad.rightThumbstick.xAxis.value,
+                        (float)gamepad.rightThumbstick.yAxis.value,
+                        (float)gamepad.leftTrigger.value,
+                        (float)gamepad.rightTrigger.value);
 }
 
 - (void)stop {
@@ -987,6 +1049,10 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     self.watchdog = nil;
     [self.buttonWatch invalidate];
     self.buttonWatch = nil;
+    [self.gamepadWatch invalidate];
+    self.gamepadWatch = nil;
+    [GCController stopWirelessControllerDiscovery];
+    horizon_ios_gamepad(0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     [NSNotificationCenter.defaultCenter removeObserver:self];
     NCLRSystemPointerHidden = NO;
     [self detachKeyboard:YES];
@@ -1251,7 +1317,10 @@ static UIWindow *NCLRGameWindow(void) {
 
 - (void)syncSystemPointerHidden {
     UIView *view = [self pointerTargetView];
-    NCLRSystemPointerHidden = self.lockDesired && self.lockHeld;
+    // Hiding the arrow does not need the lock: on iPhone iPadOS may never
+    // grant one, and a visible arrow beside the game's own cursor is exactly
+    // the two-cursor mismatch this avoids.
+    NCLRSystemPointerHidden = self.lockDesired;
     [self ensureHoverForView:view];
     if (self.pointerHiding && self.pointerHidingView == view) {
         if (NCLRSystemPointerHidden != self.pointerHidden) {
