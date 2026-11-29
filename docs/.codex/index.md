@@ -1,8 +1,8 @@
 # NCLR 项目上下文
 
-Last reviewed 2026-11-28
+Last reviewed 2026-11-29
 
-- [features.md](features.md) 记录 SwiftUI 侧边栏、页面转场与动效开关。
+- [features.md](features.md) 记录 SwiftUI 侧边栏、页面转场、动效开关与实验性基岩版触控。
 - [memory.md](memory.md) 记录本次实现的稳定性和构建约束。
 
 ## 构建入口
@@ -11,6 +11,7 @@ Last reviewed 2026-11-28
 - 侧边栏使用 `ios/NCLRSidebar.swift`，通过 `ios/NCLRSidebar.h` 接入根控制器。混合编译和运行库打包由 `scripts/ios-swift-support.sh` 处理。
 - 独立旧版启动器使用 `ios/main_launcher_only.m`，由 `ios/build-launcher.sh` 构建。
 - 发布前运行 `scripts/check-launcher-source.sh`，产物生成后运行 `scripts/verify-launcher-ipa.sh`。
+- `scripts/prepare-horizon.sh` 依次应用基础 iOS、Mod 触控钩子、实验性基岩版触控补丁。触控专项测试使用 `cargo test -p horizon-client-render --lib touch:: --profile fast -- --skip touch::draw::tests`。
 
 ## WASM 标准库
 

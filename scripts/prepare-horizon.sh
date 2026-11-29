@@ -81,15 +81,23 @@ PY
 
 # Restore the overlay even when a locally modified tree cannot pass the base check.
 TOUCH_REMOVED=false
+PIXEL_REMOVED=false
 restore_touch_overlay() {
     if "$TOUCH_REMOVED"; then
         apply_horizon_patch "$ROOT/patches/mod-api-touch-input.patch"
+    fi
+    if "$PIXEL_REMOVED"; then
+        apply_horizon_patch "$ROOT/patches/pixel-touch-controls.patch"
     fi
 }
 trap restore_touch_overlay EXIT
 
 # The touch overlay changes lines introduced by ios-all.patch. Remove that
 # known overlay before checking the base patch, then reapply it below.
+if apply_horizon_patch --reverse --check "$ROOT/patches/pixel-touch-controls.patch" 2>/dev/null; then
+    apply_horizon_patch --reverse "$ROOT/patches/pixel-touch-controls.patch"
+    PIXEL_REMOVED=true
+fi
 if apply_horizon_patch --reverse --check "$ROOT/patches/mod-api-touch-input.patch" 2>/dev/null; then
     apply_horizon_patch --reverse "$ROOT/patches/mod-api-touch-input.patch"
     TOUCH_REMOVED=true
@@ -107,7 +115,7 @@ fi
 # The mod API's touch hook: a hook declaration, its entry point and the call in
 # the touch path. Optional mods may subscribe to it; the engine build does not
 # require any particular package to be present. Applied on top of the iOS patch.
-for patch in mod-api-touch-input; do
+for patch in mod-api-touch-input pixel-touch-controls; do
     if apply_horizon_patch --check "$ROOT/patches/$patch.patch"; then
         apply_horizon_patch "$ROOT/patches/$patch.patch"
     elif apply_horizon_patch --reverse --check "$ROOT/patches/$patch.patch"; then
@@ -116,7 +124,15 @@ for patch in mod-api-touch-input; do
         echo "patch $patch does not apply to $PIN" >&2
         exit 1
     fi
+    if [ "$patch" = mod-api-touch-input ]; then
+        TOUCH_REMOVED=false
+    else
+        PIXEL_REMOVED=false
+    fi
 done
-TOUCH_REMOVED=false
+
+# The experimental touch sprites are embedded by the renderer at build time.
+mkdir -p "$HORIZON_DIR/crates/horizon-client-render/src/touch/assets"
+cp -R "$ROOT/assets/bedrock-touch/." "$HORIZON_DIR/crates/horizon-client-render/src/touch/assets/"
 
 echo "prepared $HORIZON_DIR at $PIN"

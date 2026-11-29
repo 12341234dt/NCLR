@@ -1,6 +1,6 @@
 # 实现记忆
 
-Last reviewed 2026-11-28
+Last reviewed 2026-11-29
 
 - 页面转场只捕获右侧内容区域，快照通过根视图绘制以包含背景。
 - 页面切换模糊开关的新用户默认值为关闭，已有 `NSUserDefaults` 值优先保留。
@@ -24,3 +24,15 @@ Last reviewed 2026-11-28
 - `patches/ios-all.patch` 保留加载器发现、去重、多候选诊断及发布 verifier。准备脚本在检查基础补丁前暂时移除触控叠加补丁，检查失败也会恢复它。设置 Git 发现边界，避免仓库内解压的 vendor 树因上层 Git 跳过补丁并误报成功。回归实际核对新增文件、连续准备后的字节一致性和两个补丁的反向检查。已有准备树的额外源码修改需保留。
 - `scripts/test-wasm-std.py --ipa /path/to/app.ipa` 覆盖候选损坏、不兼容回退、旧单文件、哈希不符、API 布局拒绝、构建前失败保护，以及最终 IPA 删改资源。宿主机检查与真机游戏验收分别记录。
 - 历史 `horizon-wasm-std.wasm` 的完整编译器与 SDK 来源未核实，清单以 null 如实记录。1.99.1 成员已用固定 SDK 重建并核对完整字节。
+
+- 实验性触控由 `patches/pixel-touch-controls.patch` 维护，准备脚本在基础补丁检查前先移除像素触控，再移除 Mod 触控钩子，随后按相反顺序恢复。补丁更新后应使用新准备树核对源码。
+- 菜单触摸转换为鼠标左键后，跨界面释放仍需走鼠标路径。否则 `physical_buttons` 残留左键，`apply_touch_attack` 的多设备保护会保留攻击状态。`menu_mouse_touch` 按手指记录该输入，`route_menu_mouse_touch` 覆盖进入世界后的释放、取消与其他手指隔离。
+- 像素动作键在地面也为下降格预留空间，并避让下方背包、副手和盾牌。飞行与浅水的上升键复用跳跃锚点。斜方向按纵向移动状态分别显示前方或后方两个角。
+- 实验触控的实际移动和交互分别取 `bedrock_joystick` 与 `bedrock_crosshair`，布局行由 `layout_mode()` 决定。老 `mode` 与 `split_controls` 继续用于普通触控。加载旧配置时实验功能仍默认十字键与触点交互。
+- 资源 PNG 保持用户提供的原始字节，`bedrock::SPRITES` 编译嵌入并由 HUD 打包。`scripts/prepare-horizon.sh` 必须同时复制 `assets/bedrock-touch/`，单独应用 Rust 补丁会缺少 include_bytes 的输入。
+- 方向键四角与正方向同尺寸，`pixel_cell` 直接按三分之一格切分。跳跃始终使用 `02_action_glyphs/jump`，不按十字键状态切换贴图。潜行双击只切换 `pixel_sneak_latched`，保持静音。飞行、入水、骑乘切换释放潜行锁定，乘船状态切换清理已有触控所有权。
+- 飞行和浅水的上升键位于跳跃锚点，下降键固定在其下方一格间距；原实现两个按钮共用锚点并被裁到同一点。顶部行只由菜单、聊天、HUD 显隐、调试和视角五个控件组成，使用 `native_so/{menu,chat,hide_ui,debug,perspective}` 的 18×18 原图与 `_pressed` 变体。潜行在十字键和摇杆状态都使用 `02_action_glyphs/sneak`。
+- 情境操作共用 `touch_context_action()` 与控制器引导查询，翻译来自既有 Verb。顶部 `Settings` 控件沿用 F1 的 HUD 显隐入口，Debug 为 F3，Perspective 为 F5。紧凑顶部行使用可见矩形命中，避免原通用外扩范围吞掉相邻按钮。
+- 背包分堆手势独立存放于 `pixel_inventory`，菜单鼠标已有所有者时沿用该输入。提交时校验原始物品与容器。快捷栏长按丢弃另存物品快照，滑出和 Mod 接管取消待执行动作。
+- HUD 显隐与乘船状态改变时释放已有触控动作，隐藏 HUD 后禁止快捷栏和额外按钮命中，顶部恢复按钮继续可用。
+- 2026-11-29 最终补丁在全新准备树及重复准备中还原，19 个源码文件与全部资源逐字节一致，58 张 PNG 与用户提供的原件字节一致。常规 arm64 iOS 库检查与启动器对象编译通过。完整触控测试为 90 通过、3 失败，三个失败函数及其普通按钮绘制逻辑与修改前一致，涉及旧样式断言。触控专项 83 项通过。扩展 iOS 测试目标在 `horizon-threads/src/allocation_count.rs` 的 mimalloc 引用失败，游戏资源相关测试和真机操作待验证。

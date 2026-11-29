@@ -1178,6 +1178,11 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
 @property (nonatomic, assign) CGFloat buttonSize;
 @property (nonatomic, assign) CGFloat opacity;
 @property (nonatomic, copy) NSString *touchMode;
+@property (nonatomic, assign) BOOL experimentalPixelTouch;
+@property (nonatomic, copy) NSString *bedrockMovement;
+@property (nonatomic, copy) NSString *bedrockInteraction;
+@property (nonatomic, assign) BOOL splitControls;
+@property (nonatomic, assign) NSInteger bedrockControlsVersion;
 @property (nonatomic, assign) BOOL dynamicJoystick;
 @property (nonatomic, assign) NSInteger layoutVersion;
 @property (nonatomic, assign) BOOL leftHanded;
@@ -1209,6 +1214,7 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
 - (NSString *)labelForCanvasKey:(NSString *)key;
 - (BOOL)isMenuCanvasKey:(NSString *)key;
 - (void)resetLayout;
+- (void)prepareBedrockControls;
 @end
 
 @implementation NCLRKeymap
@@ -1274,6 +1280,11 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
     self.iconLabels = NO;
     self.hiddenKeys = [NSMutableSet setWithArray:@[@"settings", @"debug", @"perspective", @"offhand", @"shield"]];
     self.touchMode = @"crosshair";
+    self.experimentalPixelTouch = NO;
+    self.bedrockMovement = @"dpad";
+    self.bedrockInteraction = @"tap";
+    self.splitControls = NO;
+    self.bedrockControlsVersion = 0;
     self.dynamicJoystick = NO;
     self.positions = [@{
         NCLRInventoryEscape : @{@"x": @0.057, @"y": @0.066, @"size": @0.092},
@@ -1321,6 +1332,17 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
     if (mode.length > 0) {
         self.touchMode = mode;
     }
+    NSNumber *experimentalPixelTouch = json[@"experimentalPixelTouch"];
+    if ([experimentalPixelTouch isKindOfClass:NSNumber.class]) {
+        self.experimentalPixelTouch = experimentalPixelTouch.boolValue;
+    }
+    NSString *bedrockMovement = NCLRString(json[@"bedrockMovement"]);
+    if ([@[@"joystick", @"dpad"] containsObject:bedrockMovement]) self.bedrockMovement = bedrockMovement;
+    NSString *bedrockInteraction = NCLRString(json[@"bedrockInteraction"]);
+    if ([@[@"crosshair", @"tap"] containsObject:bedrockInteraction]) self.bedrockInteraction = bedrockInteraction;
+    self.bedrockControlsVersion = [json[@"bedrockControlsVersion"] integerValue];
+    NSNumber *splitControls = json[@"splitControls"];
+    if ([splitControls isKindOfClass:NSNumber.class]) self.splitControls = splitControls.boolValue;
     NSNumber *dynamic = json[@"dynamicJoystick"];
     if ([dynamic isKindOfClass:[NSNumber class]]) {
         self.dynamicJoystick = dynamic.boolValue;
@@ -1459,6 +1481,22 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
     if (self.positions[@"move"] == nil) {
         self.positions[@"move"] = @{ @"x" : @0.16, @"y" : @0.78, @"size" : @0.30 };
     }
+    if (self.experimentalPixelTouch) [self prepareBedrockControls];
+}
+
+- (void)prepareBedrockControls {
+    if (self.bedrockControlsVersion >= 2) return;
+    NSDictionary *centres = @{@"pause": @0.50, @"chat": @0.46, @"settings": @0.54,
+                              @"debug": @0.42, @"perspective": @0.58};
+    for (NSString *key in centres) {
+        self.positions[key] = @{@"x": centres[key], @"y": @0.055, @"size": @0.075, @"width": @0.075};
+        [self.hiddenKeys removeObject:key];
+        [self.deletedKeys removeObject:key];
+    }
+    // The experimental bar is the five menu keys only. Offhand stays off it;
+    // inventory is placed in the bottom strip by the game's own layout.
+    [self.hiddenKeys addObject:@"offhand"];
+    self.bedrockControlsVersion = 2;
 }
 
 - (void)addKey:(NSString *)key label:(NSString *)label {
@@ -1546,6 +1584,8 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
     } mutableCopy];
     [self.hiddenKeys setSet:[NSSet setWithArray:@[@"settings", @"debug", @"perspective", @"offhand", @"shield"]]];
     [self.swipeThroughKeys removeAllObjects];
+    self.bedrockControlsVersion = 0;
+    if (self.experimentalPixelTouch) [self prepareBedrockControls];
 }
 
 - (BOOL)isHidden:(NSString *)key {
@@ -1607,6 +1647,11 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
         @"buttonSize" : @(self.buttonSize),
         @"opacity" : @(self.opacity),
         @"touchMode" : self.touchMode ?: @"crosshair",
+        @"experimentalPixelTouch" : @(self.experimentalPixelTouch),
+        @"bedrockMovement" : self.bedrockMovement ?: @"dpad",
+        @"bedrockInteraction" : self.bedrockInteraction ?: @"tap",
+        @"splitControls" : @(self.splitControls),
+        @"bedrockControlsVersion" : @(self.bedrockControlsVersion),
         @"dynamicJoystick" : @(self.dynamicJoystick),
         @"leftHanded" : @(self.leftHanded),
         @"joystickSprint" : @(self.joystickSprint),
@@ -3984,6 +4029,55 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     ]];
     [self.stack addArrangedSubview:motion];
 
+    UIView *experimental = [self card];
+    UILabel *experimentalTitle = [self eyebrow:@"实验性"];
+    UILabel *pixelTouchLabel = [self label:@"基岩版触控" size:14.0 weight:UIFontWeightSemibold
+                                    color:NCLRColor(0.96, 0.96, 0.96, 1.0)];
+    UILabel *pixelTouchHint = [self label:@"使用基岩版按钮与按下状态，支持摇杆、十字键、准心和触点交互。下次进入游戏生效。"
+                                    size:12.0 weight:UIFontWeightRegular
+                                   color:NCLRColor(0.70, 0.70, 0.70, 1.0)];
+    UISwitch *pixelTouchSwitch = [[UISwitch alloc] init];
+    pixelTouchSwitch.on = NCLRKeymap.shared.experimentalPixelTouch;
+    pixelTouchSwitch.onTintColor = NCLRAccent();
+    pixelTouchSwitch.accessibilityLabel = @"基岩版触控";
+    pixelTouchSwitch.accessibilityHint = pixelTouchHint.text;
+    [pixelTouchSwitch setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [pixelTouchSwitch setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [pixelTouchSwitch addTarget:self action:@selector(experimentalPixelTouchChanged:)
+              forControlEvents:UIControlEventValueChanged];
+    UIStackView *pixelTouchRow = [[UIStackView alloc] initWithArrangedSubviews:@[pixelTouchLabel, pixelTouchSwitch]];
+    pixelTouchRow.axis = UILayoutConstraintAxisHorizontal;
+    pixelTouchRow.alignment = UIStackViewAlignmentCenter;
+    pixelTouchRow.spacing = 14.0;
+    [pixelTouchRow.heightAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
+    UILabel *movementLabel = [self label:@"移动方式" size:13.0 weight:UIFontWeightSemibold
+                                  color:NCLRColor(0.94, 0.94, 0.94, 1.0)];
+    UISegmentedControl *movement = [[UISegmentedControl alloc] initWithItems:@[@"摇杆", @"十字键"]];
+    movement.selectedSegmentIndex = [NCLRKeymap.shared.bedrockMovement isEqualToString:@"joystick"] ? 0 : 1;
+    movement.accessibilityLabel = @"移动方式";
+    [movement.heightAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
+    [movement addTarget:self action:@selector(bedrockMovementChanged:) forControlEvents:UIControlEventValueChanged];
+    UILabel *interactionLabel = [self label:@"交互方式" size:13.0 weight:UIFontWeightSemibold
+                                     color:NCLRColor(0.94, 0.94, 0.94, 1.0)];
+    UISegmentedControl *interaction = [[UISegmentedControl alloc] initWithItems:@[@"准心", @"触控"]];
+    interaction.selectedSegmentIndex = [NCLRKeymap.shared.bedrockInteraction isEqualToString:@"crosshair"] ? 0 : 1;
+    interaction.accessibilityLabel = @"交互方式";
+    [interaction.heightAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
+    [interaction addTarget:self action:@selector(bedrockInteractionChanged:) forControlEvents:UIControlEventValueChanged];
+    UIStackView *experimentalStack = [[UIStackView alloc] initWithArrangedSubviews:
+        @[experimentalTitle, pixelTouchRow, pixelTouchHint, movementLabel, movement, interactionLabel, interaction]];
+    experimentalStack.axis = UILayoutConstraintAxisVertical;
+    experimentalStack.spacing = 6.0;
+    experimentalStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [experimental addSubview:experimentalStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [experimentalStack.leadingAnchor constraintEqualToAnchor:experimental.leadingAnchor constant:16.0],
+        [experimentalStack.trailingAnchor constraintEqualToAnchor:experimental.trailingAnchor constant:-16.0],
+        [experimentalStack.topAnchor constraintEqualToAnchor:experimental.topAnchor constant:14.0],
+        [experimentalStack.bottomAnchor constraintEqualToAnchor:experimental.bottomAnchor constant:-14.0],
+    ]];
+    [self.stack addArrangedSubview:experimental];
+
     UIView *about = [self card];
     UILabel *aboutTitle = [self eyebrow:@"关于"];
     UILabel *aboutText = [self label:@"NCLR Launcher · 正式版\n作者 ZRXMAXLNX、可心\nMinecraft 是 Mojang / Microsoft 的产品；本项目不是官方产品。"
@@ -4010,6 +4104,22 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [clear setTitleColor:[UIColor colorWithRed:0.75 green:0.12 blue:0.12 alpha:1.0]
                 forState:UIControlStateNormal];
     [self.stack addArrangedSubview:clear];
+}
+
+- (void)experimentalPixelTouchChanged:(UISwitch *)sender {
+    NCLRKeymap.shared.experimentalPixelTouch = sender.isOn;
+    if (sender.isOn) [NCLRKeymap.shared prepareBedrockControls];
+    [NCLRKeymap.shared save];
+}
+
+- (void)bedrockMovementChanged:(UISegmentedControl *)sender {
+    NCLRKeymap.shared.bedrockMovement = sender.selectedSegmentIndex == 0 ? @"joystick" : @"dpad";
+    [NCLRKeymap.shared save];
+}
+
+- (void)bedrockInteractionChanged:(UISegmentedControl *)sender {
+    NCLRKeymap.shared.bedrockInteraction = sender.selectedSegmentIndex == 0 ? @"crosshair" : @"tap";
+    [NCLRKeymap.shared save];
 }
 
 - (void)pageBlurChanged:(UISwitch *)sender {
@@ -4177,8 +4287,15 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [self.opacityValue.widthAnchor constraintEqualToConstant:48.0].active = YES;
 
     self.modeControl = [[UISegmentedControl alloc] initWithItems:
-        @[@"摇杆 + 准星", @"摇杆 + 点按", @"方向键"]];
+        @[@"摇杆·准心", @"摇杆·触控", @"十字键·触控", @"十字键·准心"]];
     NSInteger modeIndex = [@[@"crosshair", @"tap", @"dpad"] indexOfObject:NCLRKeymap.shared.touchMode];
+    if (NCLRKeymap.shared.experimentalPixelTouch) {
+        BOOL joystick = [NCLRKeymap.shared.bedrockMovement isEqualToString:@"joystick"];
+        BOOL crosshair = [NCLRKeymap.shared.bedrockInteraction isEqualToString:@"crosshair"];
+        modeIndex = joystick ? (crosshair ? 0 : 1) : (crosshair ? 3 : 2);
+    } else if (modeIndex == 2 && NCLRKeymap.shared.splitControls) {
+        modeIndex = 3;
+    }
     self.modeControl.selectedSegmentIndex = modeIndex == NSNotFound ? 0 : modeIndex;
     [self.modeControl addTarget:self action:@selector(modeChanged:)
                forControlEvents:UIControlEventValueChanged];
@@ -5507,7 +5624,11 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 - (void)saveKeymap {
     NCLRKeymap.shared.buttonSize = self.sizeSlider.value;
     NCLRKeymap.shared.opacity = self.opacitySlider.value;
-    NCLRKeymap.shared.touchMode = @[@"crosshair", @"tap", @"dpad"][MAX(0, self.modeControl.selectedSegmentIndex)];
+    NSInteger mode = MAX(0, MIN(3, self.modeControl.selectedSegmentIndex));
+    NCLRKeymap.shared.touchMode = @[@"crosshair", @"tap", @"dpad", @"dpad"][mode];
+    NCLRKeymap.shared.splitControls = mode == 3;
+    NCLRKeymap.shared.bedrockMovement = mode < 2 ? @"joystick" : @"dpad";
+    NCLRKeymap.shared.bedrockInteraction = (mode == 0 || mode == 3) ? @"crosshair" : @"tap";
     NCLRKeymap.shared.dynamicJoystick = self.dynamicSwitch.on;
     NCLRKeymap.shared.leftHanded = self.leftHandedSwitch.on;
     NCLRKeymap.shared.joystickSprint = self.joystickSprintSwitch.on;
