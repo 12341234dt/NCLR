@@ -2150,18 +2150,19 @@ index 026382e..abec3bf 100644
                  if self.settings.controller.toggle_sneak && !self.settings.toggle_crouch =>
              {
 diff --git a/crates/horizon-client/src/game/interface/play_input.rs b/crates/horizon-client/src/game/interface/play_input.rs
-index 9f0fa37..5c8e901 100644
+index 9f0fa37..5f030d8 100644
 --- a/crates/horizon-client/src/game/interface/play_input.rs
 +++ b/crates/horizon-client/src/game/interface/play_input.rs
-@@ -1,6 +1,7 @@
+@@ -1,6 +1,8 @@
  //! Key and mouse mappings in play: toggled sneak and sprint, keys after rebinding, keys held
  //! across screens, the hotbar's wheel and bumper steps, and mouse buttons while playing.
  use super::*;
++use horizon_client_input::gamepad;
 +use horizon_client_input::gamepad::Button;
  
  fn studio_replay_shortcut(key: KeyCode) -> bool {
      matches!(
-@@ -286,6 +287,12 @@ impl Game<'_> {
+@@ -286,6 +288,12 @@ impl Game<'_> {
              return;
          }
          self.was_playing = playing;
@@ -2174,27 +2175,32 @@ index 9f0fa37..5c8e901 100644
          let options = [
              self.settings.toggle_crouch,
              self.settings.toggle_sprint,
-@@ -384,6 +391,26 @@ impl Game<'_> {
+@@ -384,6 +392,31 @@ impl Game<'_> {
          match source {
              Source::Keyboard | Source::Agent | Source::Mod => self.input_holds(mapping),
              Source::Pad => {
-+                // A controller holds attack through its trigger (or the bit
-+                // the shell sends with it), not through `physical_buttons`:
-+                // without this the touch path cleared the attack every frame,
-+                // so holding the trigger never mined a block.
-+                let pad_holds = match button {
-+                    MouseButton::Left => {
-+                        self.pad.state.held(Button::RightTrigger)
-+                            || self.pad.state.triggers[1]
-+                                > self.settings.controller.trigger_threshold
-+                    }
-+                    MouseButton::Right => {
-+                        self.pad.state.held(Button::LeftTrigger)
-+                            || self.pad.state.triggers[0]
-+                                > self.settings.controller.trigger_threshold
-+                    }
-+                    _ => false,
-+                };
++                // A controller holds a mouse action through whatever button
++                // is bound to it, not through `physical_buttons`: without this
++                // the touch path cleared the attack every frame, so holding a
++                // trigger never mined. The binding is read from the controller
++                // settings, so swapping RB and RT (attack now on RB) still
++                // counts: hardcoding the right trigger broke that swap.
++                let threshold = self.settings.controller.trigger_threshold;
++                let pad_holds = Button::ALL.iter().any(|pad_button| {
++                    let held = self.pad.state.held(*pad_button)
++                        || match pad_button {
++                            Button::LeftTrigger => self.pad.state.triggers[0] > threshold,
++                            Button::RightTrigger => self.pad.state.triggers[1] > threshold,
++                            _ => false,
++                        };
++                    held
++                        && self
++                            .settings
++                            .controller
++                            .actions_of(*pad_button)
++                            .iter()
++                            .any(|action| gamepad::route(action) == Some(gamepad::Route::Mouse(button)))
++                });
 +                if pad_holds {
 +                    return true;
 +                }
