@@ -30,7 +30,7 @@ Last reviewed 2026-11-29
 - 像素动作键在地面也为下降格预留空间，并避让下方背包、副手和盾牌。飞行与浅水的上升键复用跳跃锚点。斜方向按纵向移动状态分别显示前方或后方两个角。
 - 实验触控的实际移动和交互分别取 `bedrock_joystick` 与 `bedrock_crosshair`，布局行由 `layout_mode()` 决定。老 `mode` 与 `split_controls` 继续用于普通触控。加载旧配置时实验功能仍默认十字键与触点交互。
 - 资源 PNG 保持用户提供的原始字节，`bedrock::SPRITES` 编译嵌入并由 HUD 打包。`scripts/prepare-horizon.sh` 必须同时复制 `assets/bedrock-touch/`，单独应用 Rust 补丁会缺少 include_bytes 的输入。
-- 方向键四角与正方向同尺寸，`pixel_cell` 直接按三分之一格切分。跳跃始终使用 `02_action_glyphs/jump`，不按十字键状态切换贴图。潜行双击只切换 `pixel_sneak_latched`，保持静音。飞行、入水、骑乘切换释放潜行锁定，乘船状态切换清理已有触控所有权。
+- 方向键四角与正方向同尺寸，`pixel_cell` 直接按三分之一格切分。跳跃始终使用 `02_action_glyphs/jump`，不按十字键状态切换贴图。潜行双击只切换 `pixel_sneak_latched`，保持静音。通用绘制和按钮贴图对 `double_tap_sneak` 忽略触摸按压，只显示已经锁定的下蹲。飞行、入水、骑乘切换释放潜行锁定，乘船状态切换清理已有触控所有权。
 - 飞行和浅水的上升键位于跳跃锚点，下降键固定在其下方一格间距；原实现两个按钮共用锚点并被裁到同一点。顶部行只由菜单、聊天、HUD 显隐、调试和视角五个控件组成，使用 `native_so/{menu,chat,hide_ui,debug,perspective}` 的 18×18 原图与 `_pressed` 变体。潜行在十字键和摇杆状态都使用 `02_action_glyphs/sneak`。
 - 情境操作共用 `touch_context_action()` 与控制器引导查询，翻译来自既有 Verb。顶部 `Settings` 控件沿用 F1 的 HUD 显隐入口，Debug 为 F3，Perspective 为 F5。紧凑顶部行使用可见矩形命中，避免原通用外扩范围吞掉相邻按钮。
 - 背包分堆手势独立存放于 `pixel_inventory`，菜单鼠标已有所有者时沿用该输入。提交时校验原始物品与容器。快捷栏长按丢弃另存物品快照，滑出和 Mod 接管取消待执行动作。

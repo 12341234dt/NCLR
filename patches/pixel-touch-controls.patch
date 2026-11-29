@@ -426,7 +426,7 @@ diff --git a/crates/horizon-client-render/src/touch/draw.rs b/crates/horizon-cli
  use super::{Control, Mode, Placement, Role, TouchControls, layout};
  use crate::gamepad::{Button, PadState};
  use crate::hud::{HudAtlas, HudBatch, rgba};
-@@ -52,6 +51,10 @@
+@@ -52,21 +51,40 @@
              let p = self.placement(control);
              let color = rgba(255, 255, 255, alpha(p.opacity));
              if control == Control::Move {
@@ -437,10 +437,22 @@ diff --git a/crates/horizon-client-render/src/touch/draw.rs b/crates/horizon-cli
                  self.draw_move(b, a, p, &state, color);
                  continue;
              }
-@@ -62,11 +65,22 @@
-                     .fingers
-                     .values()
-                     .any(|(_, point)| layout::contains(rect, *point));
+             let bounds = control_bounds(b, p.center, p.effective_width(), p.size);
+             let rect = p.rect(self.aspect());
+-            let pressed = self.held(control, &state)
+-                || self
+-                    .fingers
+-                    .values()
+-                    .any(|(_, point)| layout::contains(rect, *point));
++            let touched = self
++                .fingers
++                .values()
++                .any(|(_, point)| layout::contains(rect, *point));
++            // The D-pad's centre is a double-tap control, not a hold: one tap
++            // only starts the sequence, so it must not look pressed until the
++            // crouch actually latches.
++            let double_tap = self.double_tap_sneak(control);
++            let pressed = (self.held(control, &state) || touched) && !double_tap;
 +            if self.settings.experimental_pixel_touch
 +                && self.draw_pixel_button(b, a, control, bounds, pressed)
 +            {
@@ -461,7 +473,7 @@ diff --git a/crates/horizon-client-render/src/touch/draw.rs b/crates/horizon-cli
                  let pressed = self.extra_latched.contains(&index)
                      || self.fingers.values().any(|(role, _)| matches!(role, super::Role::Extra(i) if *i == index));
                  let bounds = control_bounds(b, p.center, p.effective_width(), p.size);
-@@ -93,6 +107,10 @@
+@@ -93,6 +111,10 @@
      pub fn draw_keyboard_overlay(&self, b: &mut HudBatch, a: &HudAtlas) {
          let p = self.placement(Control::Keyboard);
          let bounds = control_bounds(b, p.center, p.effective_width(), p.size);
@@ -472,7 +484,26 @@ diff --git a/crates/horizon-client-render/src/touch/draw.rs b/crates/horizon-cli
          button(
              b,
              a,
-@@ -351,6 +369,7 @@
+@@ -198,6 +220,18 @@
+     }
+ }
+
++impl TouchControls {
++    /// Whether this control is the experimental D-pad's double-tap crouch.
++    pub(super) fn double_tap_sneak(&self, control: Control) -> bool {
++        control == Control::Sneak
++            && self.settings.experimental_pixel_touch
++            && self.settings.dpad()
++            && !self.vertical_movement
++            && !self.swimming
++            && !self.mounted
++    }
++}
++
+ /// The D-pad's arrows: each one's cell in a 3x3 grid, its label and whether
+ /// the stick (`left`, up positive) presses it.
+ fn dpad(left: [f32; 2]) -> [([f32; 2], &'static str, bool); 4] {
+@@ -351,6 +385,7 @@
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -480,7 +511,7 @@ diff --git a/crates/horizon-client-render/src/touch/draw.rs b/crates/horizon-cli
 
      fn atlas() -> HudAtlas {
          HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
-@@ -463,7 +482,7 @@
+@@ -463,7 +498,7 @@
                  unicode: false,
              },
          );
@@ -1870,7 +1901,7 @@ diff --git a/crates/horizon-client-render/src/touch/pixel_controls.rs b/crates/h
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client-render/src/touch/pixel_controls.rs
-@@ -0,0 +1,1052 @@
+@@ -0,0 +1,1056 @@
 +//! Geometry and player-state wiring shared by the experimental controls' input and drawing.
 +use super::{Control, Placement, Role, TouchControls, bedrock, hit, layout, pixel};
 +use crate::gamepad::PadState;
@@ -2306,7 +2337,7 @@ new file mode 100644
 +                atlas,
 +                &format!("bedrock/{name}"),
 +                bounds,
-+                pressed || latched,
++                (pressed && !self.double_tap_sneak(control)) || latched,
 +                opacity,
 +            );
 +        }
@@ -2496,6 +2527,10 @@ new file mode 100644
 +        let mut controls = controls();
 +        let sneak = controls.placement(Control::Sneak).center;
 +        controls.update(1, sneak, true, false);
++        // A held first tap starts the sequence but is not crouching yet, so
++        // it must not draw the pressed texture.
++        assert_eq!(controls.fingers.len(), 1);
++        assert!(!controls.pixel_sneak_latched);
 +        assert_eq!(controls.pixel_icon(Control::Sneak), Some(Icon::Sneak));
 +        controls.update(1, sneak, false, true);
 +        assert!(!controls.poll_state().held(Button::RightStick));
