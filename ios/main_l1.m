@@ -1168,6 +1168,18 @@ static BOOL NCLRIsGameView(UIView *view) {
     return [NSStringFromClass(view.class) containsString:@"Winit"];
 }
 
+/// The winit view below `root`, if any: its space is the one the engine counts
+/// pointer positions in, so the virtual-mouse pad belongs on it.
+static UIView *NCLRFindGameView(UIView *root) {
+    if (!root) return nil;
+    if (NCLRIsGameView(root)) return root;
+    for (UIView *subview in root.subviews) {
+        UIView *found = NCLRFindGameView(subview);
+        if (found) return found;
+    }
+    return nil;
+}
+
 /// The window the game draws into, when it is on screen.
 static UIWindow *NCLRGameWindow(void) {
     UIWindow *fallback = nil;
@@ -1178,6 +1190,11 @@ static UIWindow *NCLRGameWindow(void) {
             if (NCLRIsGameView(candidate.rootViewController.view)) return candidate;
             if (!candidate.isKeyWindow && !fallback) fallback = candidate;
         }
+    }
+    if (!fallback) {
+        // iPhone may host winit's view below another controller: the key
+        // window is still where the game draws.
+        fallback = UIApplication.sharedApplication.keyWindow;
     }
     return fallback;
 }
@@ -1366,8 +1383,9 @@ static void NCLRHideGameWindows(void) {
     UIView *view = [self pointerTargetView];
     // Hiding the arrow does not need the lock: on iPhone iPadOS may never
     // grant one, and a visible arrow beside the game's own cursor is exactly
-    // the two-cursor mismatch this avoids.
-    NCLRSystemPointerHidden = self.lockDesired;
+    // the two-cursor mismatch this avoids. But when the lock is not held the
+    // arrow must stay: it is the only pointer those devices report with.
+    NCLRSystemPointerHidden = self.lockDesired && (self.lockHeld || NCLRVirtualMouseMode);
     [self ensureHoverForView:view];
     if (self.pointerHiding && self.pointerHidingView == view) {
         if (NCLRSystemPointerHidden != self.pointerHidden) {
@@ -1722,7 +1740,8 @@ static void NCLRNotePointerAtPixel(CGPoint pixel) {
     if (!NCLRVirtualMouseMode) return;
     if (self.overlay.superview) return;
     UIWindow *window = NCLRGameWindow();
-    UIView *host = window.rootViewController.view ?: window;
+    UIView *game = NCLRFindGameView(window);
+    UIView *host = game ?: (window.rootViewController.view ?: window);
     CGRect bounds = host.bounds;
     if (!window || bounds.size.width < 1.0 || bounds.size.height < 1.0) return;
     self.bounds = bounds.size;
@@ -1746,6 +1765,9 @@ static void NCLRNotePointerAtPixel(CGPoint pixel) {
     [overlay addSubview:self.right];
     [host addSubview:overlay];
     self.overlay = overlay;
+    NCLRLog(@"virtual mouse: host %@ %.0fx%.0f", NSStringFromClass(host.class),
+            bounds.size.width, bounds.size.height);
+    [self flushDeltaX:0.0 deltaY:0.0];
 }
 
 - (UIButton *)button:(NSString *)title tag:(NSInteger)tag {
