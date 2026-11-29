@@ -135,6 +135,29 @@ pub extern "C" fn horizon_ios_gamepad(
     let _ = (buttons, lx, ly, rx, ry, lt, rt);
 }
 
+/// Whether the shell currently has a controller attached. A connected pad
+/// keeps injecting its state (idle included), so the engine reads releases
+/// from the same device instead of falling back to the touch controls between
+/// two presses.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_gamepad_connected(connected: i32) {
+    #[cfg(target_os = "ios")]
+    horizon_client::entry::set_ios_gamepad_connected(connected != 0);
+    #[cfg(not(target_os = "ios"))]
+    let _ = connected;
+}
+
+/// The controller family the shell detected: 0 unknown, 1 Xbox, 2 PlayStation,
+/// 3 Nintendo. These choose the glyphs and, for a Nintendo pad, whether its
+/// face buttons are read by their printed letters.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_gamepad_style(style: i32) {
+    #[cfg(target_os = "ios")]
+    horizon_client::entry::set_ios_gamepad_style(style.clamp(0, 3) as u8);
+    #[cfg(not(target_os = "ios"))]
+    let _ = style;
+}
+
 /// Returns a NUL-terminated UTF-8 diagnostics string owned by this library.
 ///
 /// The pointer stays valid for the lifetime of the process.

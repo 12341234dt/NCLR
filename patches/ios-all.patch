@@ -1711,7 +1711,7 @@ index 7b7a557..8b097d7 100644
  # DirectX 12 driver (`graphicsApi`, graphics.rs).
  wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
 diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
-index 78cfdee..991c97d 100644
+index 78cfdee..9639032 100644
 --- a/crates/horizon-client/src/entry.rs
 +++ b/crates/horizon-client/src/entry.rs
 @@ -3,6 +3,9 @@
@@ -1743,7 +1743,7 @@ index 78cfdee..991c97d 100644
      Startup {
          launch,
          options,
-@@ -47,6 +54,113 @@ pub fn prepare() -> Startup {
+@@ -47,6 +54,150 @@ pub fn prepare() -> Startup {
      }
  }
  
@@ -1775,7 +1775,11 @@ index 78cfdee..991c97d 100644
 +#[cfg(target_os = "ios")]
 +pub fn set_ios_hardware_input(attached: bool, mouse: bool) {
 +    IOS_HARDWARE_INPUT.store(attached, Ordering::SeqCst);
-+    IOS_HARDWARE_MOUSE.store(attached && mouse, Ordering::SeqCst);
++    // A mouse is reported on its own: a Bluetooth mouse or a Smart Keyboard
++    // trackpad must not take the touch controls away on iPadOS 17/18, where
++    // the GameController layer reports one for a keyboard too. `attached`
++    // stays the "no touch UI" flag (controller or virtual mouse).
++    IOS_HARDWARE_MOUSE.store(mouse, Ordering::SeqCst);
 +}
 +
 +#[cfg(target_os = "ios")]
@@ -1804,10 +1808,22 @@ index 78cfdee..991c97d 100644
 +}
 +
 +/// The controller the shell reads from GameController: the same `PadState`
-+/// the touch controls inject. Zero when no controller is connected or idle.
++/// the touch controls inject. `IOS_GAMEPAD_CONNECTED` says whether a pad is
++/// plugged in: an idle pad still injects its (empty) state every frame, so the
++/// engine never mistakes the gap between two presses for the touch controls and
++/// keeps reading buttons, triggers and their releases from the same device.
 +#[cfg(target_os = "ios")]
 +static IOS_GAMEPAD: std::sync::Mutex<(u32, [f32; 4], [f32; 2])> =
 +    std::sync::Mutex::new((0, [0.0; 4], [0.0; 2]));
++
++#[cfg(target_os = "ios")]
++static IOS_GAMEPAD_CONNECTED: AtomicBool = AtomicBool::new(false);
++
++/// The family the shell detected (1 Xbox, 2 PlayStation, 3 Nintendo): the
++/// engine's glyphs, and a Nintendo pad's letters, come from it. 0 is unknown.
++#[cfg(target_os = "ios")]
++static IOS_GAMEPAD_STYLE: std::sync::atomic::AtomicU8 =
++    std::sync::atomic::AtomicU8::new(0);
 +
 +#[cfg(target_os = "ios")]
 +pub fn set_ios_gamepad(buttons: u32, axes: [f32; 4], triggers: [f32; 2]) {
@@ -1817,12 +1833,33 @@ index 78cfdee..991c97d 100644
 +}
 +
 +#[cfg(target_os = "ios")]
++pub fn set_ios_gamepad_connected(connected: bool) {
++    IOS_GAMEPAD_CONNECTED.store(connected, Ordering::SeqCst);
++}
++
++#[cfg(target_os = "ios")]
++pub fn set_ios_gamepad_style(style: u8) {
++    IOS_GAMEPAD_STYLE.store(style, Ordering::SeqCst);
++}
++
++#[cfg(target_os = "ios")]
++pub fn ios_gamepad_style() -> horizon_client_input::gamepad::GlyphStyle {
++    use horizon_client_input::gamepad::GlyphStyle;
++    match IOS_GAMEPAD_STYLE.load(Ordering::SeqCst) {
++        1 => GlyphStyle::Xbox,
++        2 => GlyphStyle::PlayStation,
++        3 => GlyphStyle::Nintendo,
++        _ => GlyphStyle::Auto,
++    }
++}
++
++#[cfg(target_os = "ios")]
 +pub fn ios_gamepad() -> Option<horizon_client_input::gamepad::PadState> {
++    if !IOS_GAMEPAD_CONNECTED.load(Ordering::SeqCst) {
++        return None;
++    }
 +    let (buttons, axes, triggers) = *IOS_GAMEPAD.lock().ok()?;
-+    let idle = buttons == 0
-+        && axes.iter().all(|value| value.abs() < 0.01)
-+        && triggers.iter().all(|value| *value < 0.01);
-+    (!idle).then_some(horizon_client_input::gamepad::PadState {
++    Some(horizon_client_input::gamepad::PadState {
 +        buttons,
 +        left: [axes[0], axes[1]],
 +        right: [axes[2], axes[3]],
@@ -2061,7 +2098,7 @@ index 22e0915..677fc74 100644
              && let Some(window) = &self.window
          {
 diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
-index 026382e..abec3bf 100644
+index 026382e..1085352 100644
 --- a/crates/horizon-client/src/game/interface/pad/mod.rs
 +++ b/crates/horizon-client/src/game/interface/pad/mod.rs
 @@ -56,6 +56,10 @@ pub(super) struct Pads {
@@ -2098,7 +2135,22 @@ index 026382e..abec3bf 100644
      /// A replay's pad button, in place of `pad`'s line.
      pub(super) fn inject_button(&mut self, button: Button, down: bool) {
          self.injected.set(button, down);
-@@ -432,6 +452,12 @@ impl Game<'_> {
+@@ -376,6 +396,14 @@ impl Game<'_> {
+ 
+     /// Once per loop iteration: read the pads and act on button changes.
+     pub(super) fn poll_pads(&mut self, event_loop: &dyn EventLoopCtl) {
++        // GameController has no gilrs device behind it, so the shell reports
++        // the pad's family itself: glyphs (and a Nintendo pad's letters, which
++        // decode the face buttons by name rather than place) read it below,
++        // before the hardware state is translated.
++        #[cfg(target_os = "ios")]
++        {
++            self.pad.style = crate::entry::ios_gamepad_style();
++        }
+         self.pad.virtual_input = self.pad.injected != PadState::default();
+         let context = self.pad_context();
+         if let Some(old) = self.pad.context.filter(|old| *old != context) {
+@@ -432,6 +460,12 @@ impl Game<'_> {
          self.ui.options.pad_glyphs = Glyphs::of(&self.settings.controller, self.pad.style);
          self.ui.options.pad_driving = self.pad.in_use && self.pad_focus_mode();
          let mut state = hardware.merge(&self.pad.injected);
@@ -2111,7 +2163,7 @@ index 026382e..abec3bf 100644
          let activity = self.pad.activity.observe(&state, &self.settings.controller);
          for (i, (stick, deadzone)) in [
              (&mut state.left, self.settings.controller.move_deadzone),
-@@ -453,7 +479,7 @@ impl Game<'_> {
+@@ -453,7 +487,7 @@ impl Game<'_> {
          }
          let threshold = self.settings.controller.trigger_threshold;
          let edges = self.pad.edges.update(&state, threshold);
@@ -2120,7 +2172,22 @@ index 026382e..abec3bf 100644
              self.last_input = Instant::now();
              self.pad.in_use = true;
              self.pad.keyboard_took_over = false;
-@@ -667,6 +693,28 @@ impl Game<'_> {
+@@ -570,9 +604,12 @@ impl Game<'_> {
+     }
+ 
+     /// Input from the pad counts while the window has focus, or always for
+-    /// the virtual pad (a script can't focus the window).
++    /// the virtual pad (a script can't focus the window). iOS has one window
++    /// and may not have marked it key yet when the pad is already reporting
++    /// (the same 17/18 window timing the touch path works around), so a real
++    /// controller is still read there.
+     fn pad_focused(&self) -> bool {
+-        self.pad_has_window() || self.pad.virtual_input
++        self.pad_has_window() || self.pad.virtual_input || cfg!(target_os = "ios")
+     }
+ 
+     /// The window has focus, or the player lets the pad play without it (Play in Background).
+@@ -667,6 +704,28 @@ impl Game<'_> {
                  }
                  Ok(())
              }
@@ -2208,7 +2275,7 @@ index 9f0fa37..5f030d8 100644
                  self.physical_buttons
                      .iter()
 diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
-index 16664ff..d2fe533 100644
+index 16664ff..11ea05c 100644
 --- a/crates/horizon-client/src/game/interface/pointer_capture.rs
 +++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
 @@ -7,6 +7,36 @@ fn studio_suppresses_focus_pause(replay_active: bool, freecam_active: bool) -> b
@@ -2248,7 +2315,19 @@ index 16664ff..d2fe533 100644
      /// The options `MouseHandler.turnPlayer` reads.
      pub(super) fn look_options(&self) -> LookOptions {
          LookOptions {
-@@ -55,6 +85,264 @@ impl Game<'_> {
+@@ -27,7 +57,10 @@ impl Game<'_> {
+         let grabbed = pointer
+             && self.screen == Screen::Playing
+             && (self.player.is_some() || self.studio.flying());
+-        let active = self.focused || self.agent_pointer;
++        // iOS's one game window can be visible and receiving input before
++        // UIKit reports it as key (17/18), and the shell's mouse/virtual-mouse
++        // path already delivered the motion; don't drop it on the focus flag.
++        let active = self.focused || self.agent_pointer || cfg!(target_os = "ios");
+         if active
+             && grabbed
+             && mod_api::__private::listened(mod_api::HookId::CalculatePlayerTurn)
+@@ -55,6 +88,264 @@ impl Game<'_> {
          let zoom = self.zoom_turn_scale();
          self.turn_player(x * zoom, y * zoom);
      }
@@ -2513,7 +2592,7 @@ index 16664ff..d2fe533 100644
      /// `Minecraft.pause`: a single-player game with a pausing screen open.
      pub(super) fn pauses_game(&self) -> bool {
          self.has_singleplayer_server()
-@@ -180,6 +468,16 @@ impl Game<'_> {
+@@ -180,6 +471,16 @@ impl Game<'_> {
              // InputQuirks.RESTORE_KEY_STATE_AFTER_MOUSE_GRAB is off (macOS).
              self.restore_held_keys();
          }
@@ -2530,7 +2609,7 @@ index 16664ff..d2fe533 100644
          let Some(window) = &self.window else { return };
          let size = self.renderer.as_ref().map_or_else(
              || window.inner_size().into(),
-@@ -326,11 +624,16 @@ impl Game<'_> {
+@@ -326,11 +627,16 @@ impl Game<'_> {
              );
          }
          // Outside a run, a window whose grab is the system's holds it exactly while the game
@@ -2640,7 +2719,7 @@ index 37af012..4f33a46 100644
      // change), quick for Horizon's own renderer.
      if g.dynamic_resolution {
 diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
-index 2511aa2..f276011 100644
+index 2511aa2..b509092 100644
 --- a/crates/horizon-client/src/game/runtime/loading_screen.rs
 +++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
 @@ -3,6 +3,11 @@
@@ -2739,28 +2818,32 @@ index 2511aa2..f276011 100644
  impl ApplicationHandler for App {
      fn resumed(&mut self, event_loop: &ActiveEventLoop) {
          match self {
-@@ -427,6 +488,194 @@ impl ApplicationHandler for App {
+@@ -427,6 +488,198 @@ impl ApplicationHandler for App {
          }
      }
      fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
 +        // In play the on-screen joystick, buttons and look area own the
 +        // fingers. Everywhere else a finger is a click for the menus.
 +        if let WindowEvent::Touch(touch) = &event {
-+            if matches!(
-+                touch.phase,
-+                winit::event::TouchPhase::Started
-+                    | winit::event::TouchPhase::Ended
-+                    | winit::event::TouchPhase::Cancelled
-+            ) {
-+                log::info!(
-+                    "Horizon: iOS touch {:?} id {} at {:.1},{:.1}",
-+                    touch.phase,
-+                    touch.id,
-+                    touch.location.x,
-+                    touch.location.y
-+                );
-+            }
 +            if let App::Ready(game) = self {
++                if matches!(
++                    touch.phase,
++                    winit::event::TouchPhase::Started
++                        | winit::event::TouchPhase::Ended
++                        | winit::event::TouchPhase::Cancelled
++                ) {
++                    log::info!(
++                        "Horizon: iOS touch {:?} id {} at {:.1},{:.1} focused={} gui={} hardware={} screen={:?}",
++                        touch.phase,
++                        touch.id,
++                        touch.location.x,
++                        touch.location.y,
++                        game.host.focused,
++                        game.host.gui_takes_touch(),
++                        game.host.hardware_input_attached(),
++                        game.host.screen
++                    );
++                }
 +                if game.host.menu_escape_touch == Some(touch.id as u64) {
 +                    if matches!(touch.phase, winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled) {
 +                        game.host.menu_escape_touch = None;
@@ -3069,10 +3152,10 @@ index ee73abf..3704fed 100644
      pub(super) fn facts(&self) -> &BlockFacts {
          &self.core.facts
 diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
-index 6a86a75..2eaa065 100644
+index 6a86a75..87c228a 100644
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -312,9 +312,37 @@ impl Game<'_> {
+@@ -312,9 +312,50 @@ impl Game<'_> {
          }
          horizon_client::spans::time("server_packs", || self.tick_server_packs());
          horizon_client::spans::time("control", || self.poll_control(event_loop));
@@ -3082,7 +3165,17 @@ index 6a86a75..2eaa065 100644
              return;
          }
 +        let mut touch_attack = false;
-+        if self.screen == Screen::Playing && self.focused && !self.gui_takes_touch() {
++        // The game's window can be visible while UIKit has not made it key
++        // (iOS 17/18 leaves a freshly created game window behind the launcher's
++        // for a moment), and UIKit still delivers those touches to the winit
++        // view. Requiring the focus flag here drew the on-screen controls but
++        // never polled them, so every tap on them did nothing.
++        let touch_can_read = self.focused || cfg!(target_os = "ios");
++        if self.screen == Screen::Playing
++            && touch_can_read
++            && !self.gui_takes_touch()
++            && !self.hardware_input_attached()
++        {
 +            #[cfg(target_os = "ios")]
 +            if self.title.is_none() && (gyro_x != 0.0 || gyro_y != 0.0) {
 +                self.look_turn(gyro_x, gyro_y);
@@ -3097,7 +3190,10 @@ index 6a86a75..2eaa065 100644
 +            // touches. A finger that opened it is still down, and its release
 +            // goes to the overlay as a click instead of lifting the touch
 +            // control, so clear the pad here or the last button stays held and
-+            // keeps mining.
++            // keeps mining. A hardware mouse, controller or the virtual-mouse
++            // pad does the same: the touch layer stops hearing events the moment
++            // it is attached, so a finger already down would otherwise stay
++            // held forever.
 +            self.touch.clear();
 +            self.pad.inject_state(Default::default());
 +        }
@@ -3110,7 +3206,7 @@ index 6a86a75..2eaa065 100644
          horizon_client::spans::time("pads", || self.poll_pads(event_loop));
          self.settle_after_run(event_loop);
          self.pause_if_inactive();
-@@ -326,9 +354,13 @@ impl Game<'_> {
+@@ -326,9 +367,13 @@ impl Game<'_> {
              return;
          }
          if let Some(w) = &self.window {
@@ -3125,7 +3221,7 @@ index 6a86a75..2eaa065 100644
                  let id = w.id();
                  self.handle_window_event(
                      event_loop,
-@@ -351,11 +383,21 @@ impl Game<'_> {
+@@ -351,11 +396,21 @@ impl Game<'_> {
          }
          // Consume the last frame's result: a hidden compositor may stop sending
          // redraws altogether, leaving a successful result stale indefinitely.
@@ -3149,7 +3245,7 @@ index 6a86a75..2eaa065 100644
      }
  }
  
-@@ -417,6 +459,8 @@ impl ApplicationHandler for Game<'_> {
+@@ -417,6 +472,8 @@ impl ApplicationHandler for Game<'_> {
          self.resize_state = Some(self.resize_state_of(window.inner_size()));
          self.window = Some(window);
          self.ime_allowed = false;
@@ -3158,7 +3254,7 @@ index 6a86a75..2eaa065 100644
          self.ime_area = None;
          self.apply_settings();
          self.previous = Instant::now();
-@@ -437,14 +481,13 @@ impl ApplicationHandler for Game<'_> {
+@@ -437,14 +494,13 @@ impl ApplicationHandler for Game<'_> {
          };
          self.handle_window_event(event_loop, id, event, input_trace::InputOrigin::User);
          if let Some((event, modifiers)) = key {
@@ -3174,6 +3270,23 @@ index 6a86a75..2eaa065 100644
              );
              let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
              let action = match (event.state, event.repeat) {
+@@ -461,11 +517,15 @@ impl ApplicationHandler for Game<'_> {
+     fn device_event(&mut self, event_loop: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+         // A composited view renders offscreen but its keyboard/mouse owner still
+         // controls a visible native window. A headless offscreen run never does.
++        // iOS delivers mouse motion to the one game window even before UIKit
++        // has marked it key (the 17/18 window timing above); a virtual-mouse
++        // drag must still turn the view, so the focus flag is not required
++        // there. A backgrounded app stops the loop, so no stale motion plays.
+         if self.pending_save.is_none()
+             && !self.scripted_run()
+             && !self.unclaimed_window
+             && self.captured
+-            && self.focused
++            && (self.focused || cfg!(target_os = "ios"))
+             && self.keyboard_mouse
+             && (!self.options.offscreen || self.split_window)
+             && self.screen == Screen::Playing
 diff --git a/crates/horizon-hdr/Cargo.toml b/crates/horizon-hdr/Cargo.toml
 index bd16669..9d5ba23 100644
 --- a/crates/horizon-hdr/Cargo.toml
