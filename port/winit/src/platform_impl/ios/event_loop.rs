@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use core_foundation::base::{CFIndex, CFRelease};
@@ -11,7 +12,7 @@ use core_foundation::runloop::{
     kCFRunLoopExit, CFRunLoopActivity, CFRunLoopAddObserver, CFRunLoopAddSource, CFRunLoopGetMain,
     CFRunLoopObserverCreate, CFRunLoopObserverInvalidate, CFRunLoopObserverRef,
     CFRunLoopSourceContext, CFRunLoopSourceCreate, CFRunLoopSourceInvalidate, CFRunLoopSourceRef,
-    CFRunLoopSourceSignal, CFRunLoopWakeUp,
+    CFRunLoopSourceSignal, CFRunLoopStop, CFRunLoopWakeUp,
 };
 use objc2::rc::Retained;
 use objc2::{msg_send_id, ClassType};
@@ -88,13 +89,17 @@ impl ActiveEventLoop {
     }
 
     pub(crate) fn exit(&self) {
-        // https://developer.apple.com/library/archive/qa/qa1561/_index.html
-        // it is not possible to quit an iOS app gracefully and programmatically
-        tracing::warn!("`ControlFlow::Exit` ignored on iOS");
+        // The app itself cannot quit, but the engine can end its run: stop the
+        // run loop so `run` returns to the shell, which shows the launcher.
+        IOS_QUIT_REQUESTED.store(true, Ordering::SeqCst);
+        unsafe {
+            CFRunLoopStop(CFRunLoopGetMain());
+            CFRunLoopWakeUp(CFRunLoopGetMain());
+        }
     }
 
     pub(crate) fn exiting(&self) -> bool {
-        false
+        IOS_QUIT_REQUESTED.load(Ordering::SeqCst)
     }
 
     pub(crate) fn owned_display_handle(&self) -> OwnedDisplayHandle {
@@ -103,6 +108,11 @@ impl ActiveEventLoop {
 }
 
 #[derive(Clone)]
+/// `ControlFlow::Exit` on iOS: the app cannot quit itself, but the engine's
+/// run loop can hand control back to the UIKit shell (Quit Game returns to the
+/// launcher). The flag is checked by `run`'s run-loop and by `exiting`.
+static IOS_QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+
 pub(crate) struct OwnedDisplayHandle;
 
 impl OwnedDisplayHandle {
@@ -313,10 +323,11 @@ impl<T: 'static> EventLoop<T> {
         })
     }
 
-    pub fn run<F>(mut self, handler: F) -> !
+    pub fn run<F>(mut self, handler: F)
     where
         F: FnMut(Event<T>, &RootActiveEventLoop),
     {
+        IOS_QUIT_REQUESTED.store(false, Ordering::SeqCst);
         let application: Option<Retained<UIApplication>> =
             unsafe { msg_send_id![UIApplication::class(), sharedApplication] };
 
@@ -352,7 +363,8 @@ impl<T: 'static> EventLoop<T> {
             // queue a redraw while `did_finish_launching` is still processing
             // redraws, which trips winit's state assertion.
             app_state::set_late_start(true);
-            app_state::did_finish_launching(self.mtm);
+            let mtm = self.mtm;
+            app_state::did_finish_launching(mtm);
             let observer = unsafe {
                 CFRunLoopObserverCreate(
                     ptr::null_mut(),
@@ -367,7 +379,14 @@ impl<T: 'static> EventLoop<T> {
             std::mem::forget(self);
             loop {
                 unsafe { core_foundation::runloop::CFRunLoopRun(); }
+                if IOS_QUIT_REQUESTED.load(Ordering::SeqCst) {
+                    break;
+                }
             }
+            // The engine ended (Quit Game): leave the app state ready for the
+            // launcher to start another run later.
+            app_state::reset_after_run(mtm);
+            return;
         }
 
         extern "C" {
