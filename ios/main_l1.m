@@ -33,16 +33,17 @@ extern void horizon_ios_hardware_mouse_scroll(double dx, double dy);
 extern void horizon_ios_text_commit(const char *text);
 extern void horizon_ios_set_text_input_hooks(void (*begin)(void), void (*end)(void));
 
-// The game used to lock the iPadOS pointer while playing so a mouse dragged to
-// the screen edge could not open the dock. The lock also froze the pointer for
-// menus on some iPads (the position UIKit reports goes stale once locked), and a
-// frozen cursor is worse than the dock gesture: iOS never locks now, the system
-// pointer stays live everywhere, and the game follows it.
+// The game owns the pointer (and draws its own cursor) for as long as the
+// engine runs; the launcher wants the system pointer back the moment it stops.
+// The pointer is hidden rather than left beside the game's cursor: two cursors
+// can only disagree about where a click lands.
+static BOOL NCLRPointerLockWanted = NO;
+
 @interface UIViewController (NCLRPointerLock)
 @end
 @implementation UIViewController (NCLRPointerLock)
 - (BOOL)prefersPointerLocked {
-    return NO;
+    return NCLRPointerLockWanted && horizon_ios_pointer_hidden() != 0;
 }
 @end
 
@@ -810,6 +811,8 @@ static CGPoint NCLRPointerPixel = {-1.0, -1.0};
 // pointer to fall back on, which is how camera look died until a click.
 static BOOL NCLRSystemPointerHidden = NO;
 
+// The game owns the pointer (and draws its own cursor) only while the engine
+// runs; the launcher needs the system pointer back the moment it stops.
 static void NCLRNotePointerAtPixel(CGPoint pixel);
 
 // The game draws its own crosshair, and a captured pointer means the player is
@@ -927,6 +930,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 - (void)start {
     if (self.running) return;
     self.running = YES;
+    NCLRPointerLockWanted = YES;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(devicesChanged:)
                    name:GCKeyboardDidConnectNotification object:nil];
@@ -974,6 +978,11 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 - (void)stop {
     if (!self.running) return;
     self.running = NO;
+    // The launcher takes the pointer back: ask iPadOS to release the lock the
+    // game held, before the pointer interaction is torn down.
+    NCLRPointerLockWanted = NO;
+    self.lockDesired = NO;
+    [self requestPointerLock];
     [self.watchdog invalidate];
     self.watchdog = nil;
     [self.buttonWatch invalidate];
@@ -1146,9 +1155,9 @@ static UIWindow *NCLRGameWindow(void) {
 }
 
 - (void)refreshPointerLock {
-    // No pointer lock on iOS: the system pointer stays visible and moving, and
-    // both the camera and the menus follow its absolute position.
-    BOOL desired = NO;
+    // The engine holds the pointer while the game runs: it draws the cursor in
+    // menus, so there is no second system pointer to line up with it.
+    BOOL desired = NCLRPointerLockWanted && horizon_ios_pointer_hidden() != 0;
     if (desired != self.lockDesired) {
         self.lockDesired = desired;
         NCLRLog(@"pointer: lock desired=%d", desired);
@@ -1471,9 +1480,13 @@ static UIWindow *NCLRGameWindow(void) {
             // relative motion here; forwarding any would double the turn.
             return;
         }
-        CGPoint position = self.hasAbsolutePixel
-            ? self.lastAbsolutePixel
-            : CGPointMake(x * scale, y * scale);
+        // Locked: the system pointer is hidden and the game draws its own, so
+        // this accumulated position is the only cursor there is. It must move
+        // with the motion; holding the last UIKit report froze it.
+        CGPoint position = CGPointMake(x * scale, y * scale);
+        if (size.height > 0.0) {
+            position.y = size.height * scale - position.y;
+        }
         horizon_ios_hardware_mouse_motion(dx, -dy, position.x, position.y);
         return;
     }

@@ -1827,7 +1827,7 @@ index 78cfdee..b20da24 100644
  /// Cells cannot roll back: each copy merges all requesting rows, so stopping the whole
  /// start is how we ensure none of a refused mod's rows run.
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 55bd735..4063cd0 100644
+index 55bd735..e24f8c0 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -1113,6 +1113,10 @@ struct Game<'a> {
@@ -1868,7 +1868,7 @@ index 55bd735..4063cd0 100644
          batch
      }
      fn hud_layers(&mut self, size: [u32; 2]) -> HudBatch {
-@@ -5306,6 +5323,36 @@ impl Game<'_> {
+@@ -5306,6 +5323,42 @@ impl Game<'_> {
          self.draw_studio_bars(&mut batch);
          if show_hud {
              self.draw_pad_guide(&mut batch, guide_from);
@@ -1895,9 +1895,15 @@ index 55bd735..4063cd0 100644
 +                    self.touch.draw_menu(&mut batch, &self.gui.atlas, menu_screen);
 +                }
 +            }
-+            // A hardware mouse draws the system pointer itself: the game's own
-+            // dot only doubles it (and used to sit somewhere else entirely).
-+            if !self.hardware_input_attached() {
++            // A touch player always needs the game's cursor. A hardware mouse
++            // normally uses the system pointer instead, but on iOS the shell
++            // hides that pointer and gives the game the mouse: the game then
++            // draws the only cursor there is, so the picture and the clicks
++            // cannot disagree.
++            let mouse_cursor = cfg!(target_os = "ios")
++                && self.ios_hardware_mouse
++                && (self.screen != Screen::Playing || self.title.is_some());
++            if !self.hardware_input_attached() || mouse_cursor {
 +                let (x, y) = self.cursor;
 +                batch.fill(&self.gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
 +                batch.fill(&self.gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));
@@ -1905,7 +1911,7 @@ index 55bd735..4063cd0 100644
          }
          batch
      }
-@@ -10262,6 +10309,35 @@ impl Game<'_> {
+@@ -10262,6 +10315,32 @@ impl Game<'_> {
                      horizon_client::spans::time("recover_device", || self.recover_device())?;
                      self.observe_fullscreen();
                      self.sync_ime();
@@ -1930,18 +1936,15 @@ index 55bd735..4063cd0 100644
 +                        {
 +                            self.captured = true;
 +                        }
-+                        // The shell hides its system pointer while the game
-+                        // holds the pointer, and brings it back for menus.
-+                        crate::entry::set_ios_pointer_hidden(
-+                            self.captured
-+                                && self.screen == Screen::Playing
-+                                && self.title.is_none(),
-+                        );
++                        // With a mouse the shell hides the system pointer for
++                        // the whole session and the game draws its own cursor;
++                        // menus are then one pointer, not two that can drift.
++                        crate::entry::set_ios_pointer_hidden(self.ios_hardware_mouse);
 +                    }
                      let now = Instant::now();
                      horizon_threads::work::tick_start();
                      let elapsed = now.duration_since(self.previous);
-@@ -10701,6 +10777,8 @@ impl<'a> Game<'a> {
+@@ -10701,6 +10780,8 @@ impl<'a> Game<'a> {
              unclaimed_modifiers: None,
              focus_after_run: None,
              ime_allowed: false,
@@ -1950,7 +1953,7 @@ index 55bd735..4063cd0 100644
              ime_area: None,
              focus_lost: None,
              modifiers: winit::keyboard::ModifiersState::empty(),
-@@ -10741,6 +10819,20 @@ impl<'a> Game<'a> {
+@@ -10741,6 +10822,20 @@ impl<'a> Game<'a> {
              previous: now,
              last_input: now,
              pad: Default::default(),
