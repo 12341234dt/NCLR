@@ -15,3 +15,7 @@ assets/objects/
 # macOS / editors
 .DS_Store
 *.swp
+
+# Generated website preview
+/website/
+__pycache__/
