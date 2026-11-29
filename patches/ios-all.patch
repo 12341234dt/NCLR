@@ -2202,7 +2202,7 @@ index 9f0fa37..5c8e901 100644
                  self.physical_buttons
                      .iter()
 diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
-index 16664ff..e749b99 100644
+index 16664ff..d2fe533 100644
 --- a/crates/horizon-client/src/game/interface/pointer_capture.rs
 +++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
 @@ -7,6 +7,36 @@ fn studio_suppresses_focus_pause(replay_active: bool, freecam_active: bool) -> b
@@ -2242,7 +2242,7 @@ index 16664ff..e749b99 100644
      /// The options `MouseHandler.turnPlayer` reads.
      pub(super) fn look_options(&self) -> LookOptions {
          LookOptions {
-@@ -55,6 +85,250 @@ impl Game<'_> {
+@@ -55,6 +85,264 @@ impl Game<'_> {
          let zoom = self.zoom_turn_scale();
          self.turn_player(x * zoom, y * zoom);
      }
@@ -2395,7 +2395,21 @@ index 16664ff..e749b99 100644
 +                        let _ = self.key_pressed(key, key);
 +                    }
 +                } else {
-+                    let _ = self.mapped_key(key, down, false, key, Source::Pad);
++                    // A key no mapping binds is the game's own key (F3's
++                    // debug combinations, F1's HUD, F5's camera, Escape):
++                    // going through the mappings alone dropped all of those,
++                    // so an added F4/F5/Tab did nothing. Bound keys still go
++                    // through the mappings so their release reaches them.
++                    if self.settings.keys.translate_all(key).is_empty() {
++                        use horizon_client::debug_keys::KeyAction;
++                        let action = if down { KeyAction::Press } else { KeyAction::Release };
++                        let _ = self.debug_key(key, action);
++                        if down {
++                            let _ = self.key_pressed(key, key);
++                        }
++                    } else {
++                        let _ = self.mapped_key_event(key, down, false);
++                    }
 +                }
 +            }
 +        }
@@ -2493,7 +2507,7 @@ index 16664ff..e749b99 100644
      /// `Minecraft.pause`: a single-player game with a pausing screen open.
      pub(super) fn pauses_game(&self) -> bool {
          self.has_singleplayer_server()
-@@ -180,6 +454,16 @@ impl Game<'_> {
+@@ -180,6 +468,16 @@ impl Game<'_> {
              // InputQuirks.RESTORE_KEY_STATE_AFTER_MOUSE_GRAB is off (macOS).
              self.restore_held_keys();
          }
@@ -2510,7 +2524,7 @@ index 16664ff..e749b99 100644
          let Some(window) = &self.window else { return };
          let size = self.renderer.as_ref().map_or_else(
              || window.inner_size().into(),
-@@ -326,11 +610,16 @@ impl Game<'_> {
+@@ -326,11 +624,16 @@ impl Game<'_> {
              );
          }
          // Outside a run, a window whose grab is the system's holds it exactly while the game
