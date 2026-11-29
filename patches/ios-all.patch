@@ -2152,7 +2152,7 @@ index 9f0fa37..0a913d0 100644
              self.settings.toggle_crouch,
              self.settings.toggle_sprint,
 diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
-index 16664ff..6e5ecd6 100644
+index 16664ff..e749b99 100644
 --- a/crates/horizon-client/src/game/interface/pointer_capture.rs
 +++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
 @@ -7,6 +7,36 @@ fn studio_suppresses_focus_pause(replay_active: bool, freecam_active: bool) -> b
@@ -2192,7 +2192,7 @@ index 16664ff..6e5ecd6 100644
      /// The options `MouseHandler.turnPlayer` reads.
      pub(super) fn look_options(&self) -> LookOptions {
          LookOptions {
-@@ -55,6 +85,214 @@ impl Game<'_> {
+@@ -55,6 +85,250 @@ impl Game<'_> {
          let zoom = self.zoom_turn_scale();
          self.turn_player(x * zoom, y * zoom);
      }
@@ -2289,14 +2289,50 @@ index 16664ff..6e5ecd6 100644
 +                let _ = self.mouse_mapping(mouse, down, Source::Pad);
 +                continue;
 +            }
-+            let suffix = match label.as_str() {
++            // Every key the launcher's picker offers, in the names the key
++            // table knows. The rest are single letters/digits/F-keys, whose
++            // lower-case label already is the name.
++            let named = match label.as_str() {
 +                "Esc" => "escape",
-+                "Ctrl" => "left.control",
++                "Tab" => "tab",
++                "Space" => "space",
++                "Enter" => "enter",
++                "Backspace" => "backspace",
++                "Delete" => "delete",
++                "Insert" => "insert",
++                "Home" => "home",
++                "End" => "end",
++                "PageUp" => "page.up",
++                "PageDown" => "page.down",
++                "ArrowUp" => "up",
++                "ArrowDown" => "down",
++                "ArrowLeft" => "left",
++                "ArrowRight" => "right",
++                "CapsLock" => "caps.lock",
 +                "Shift" => "left.shift",
++                "ShiftRight" => "right.shift",
++                "Ctrl" => "left.control",
++                "CtrlRight" => "right.control",
++                "Alt" => "left.alt",
++                "AltRight" => "right.alt",
++                "PrtSc" => "print.screen",
++                "ScrollLock" => "scroll.lock",
++                "Pause" => "pause",
++                "`" => "grave.accent",
++                "-" => "minus",
++                "=" => "equal",
++                "[" => "left.bracket",
++                "]" => "right.bracket",
++                "\\" => "backslash",
++                ";" => "semicolon",
++                "'" => "apostrophe",
++                "," => "comma",
++                "." => "period",
++                "/" => "slash",
 +                "action:key.swapOffhand" => "f",
 +                other => other,
 +            };
-+            let name = format!("key.keyboard.{}", suffix.to_ascii_lowercase());
++            let name = format!("key.keyboard.{}", named.to_ascii_lowercase());
 +            if let Some(key) = key_code(&name) {
 +                if matches!(key, KeyCode::ShiftLeft | KeyCode::ControlLeft) {
 +                    let slot = usize::from(key == KeyCode::ControlLeft);
@@ -2407,7 +2443,7 @@ index 16664ff..6e5ecd6 100644
      /// `Minecraft.pause`: a single-player game with a pausing screen open.
      pub(super) fn pauses_game(&self) -> bool {
          self.has_singleplayer_server()
-@@ -180,6 +418,16 @@ impl Game<'_> {
+@@ -180,6 +454,16 @@ impl Game<'_> {
              // InputQuirks.RESTORE_KEY_STATE_AFTER_MOUSE_GRAB is off (macOS).
              self.restore_held_keys();
          }
@@ -2424,7 +2460,7 @@ index 16664ff..6e5ecd6 100644
          let Some(window) = &self.window else { return };
          let size = self.renderer.as_ref().map_or_else(
              || window.inner_size().into(),
-@@ -326,11 +574,16 @@ impl Game<'_> {
+@@ -326,11 +610,16 @@ impl Game<'_> {
              );
          }
          // Outside a run, a window whose grab is the system's holds it exactly while the game

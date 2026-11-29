@@ -47,6 +47,19 @@ static BOOL NCLRPointerLockWanted = NO;
 - (BOOL)prefersPointerLocked {
     return NCLRPointerLockWanted && horizon_ios_pointer_hidden() != 0;
 }
+// While the game runs its own screen, the home indicator and the edge gestures
+// sit on top of the hotbar and the touch controls: hide the indicator, defer
+// the first edge swipe, and hide the status bar if the app lets a controller
+// choose.
+- (BOOL)prefersHomeIndicatorAutoHidden {
+    return NCLRPointerLockWanted;
+}
+- (BOOL)prefersStatusBarHidden {
+    return NCLRPointerLockWanted;
+}
+- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures {
+    return NCLRPointerLockWanted ? UIRectEdgeAll : UIRectEdgeNone;
+}
 @end
 
 @class NCLRResourcePreparer;
@@ -1146,6 +1159,19 @@ static UIWindow *NCLRGameWindow(void) {
         }
     }
     return fallback;
+}
+
+/// Quit Game ends the engine, not the app: drop the game windows so the
+/// launcher window underneath is the one the player sees again.
+static void NCLRHideGameWindows(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (NCLRIsGameView(window.rootViewController.view)) {
+                window.hidden = YES;
+            }
+        }
+    }
 }
 
 - (UIWindow *)keyWindowForPointer {
@@ -3837,6 +3863,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     int result = horizon_ios_run(resources.UTF8String, game.UTF8String);
     NCLRLog(@"engine returned %d", result);
     [[NCLRHardwareInput shared] stop];
+    NCLRHideGameWindows();
     [NCLRGyro.shared stop];
     [display invalidate];
     unsetenv("HORIZON_SESSION_FILE");
@@ -4714,18 +4741,26 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
                                         target:self
                                         action:@selector(close)];
     NSArray<NSArray<NSString *> *> *rows = @[
-        @[@"Esc", @"1", @"2", @"3", @"4", @"5", @"6", @"7", @"8", @"9"],
-        @[@"Tab", @"Q", @"W", @"E", @"R", @"T", @"Y", @"U", @"I", @"O", @"P"],
-        @[@"Shift", @"A", @"S", @"D", @"F", @"G", @"H", @"J", @"K", @"L"],
-        @[@"Ctrl", @"Z", @"X", @"C", @"V", @"B", @"N", @"M"],
-        @[@"键盘", @"Space", @"F1", @"F3", @"F5", @"F"],
+        @[@"Esc", @"F1", @"F2", @"F3", @"F4", @"F5", @"F6", @"F7"],
+        @[@"F8", @"F9", @"F10", @"F11", @"F12", @"PrtSc", @"Pause"],
+        @[@"`", @"1", @"2", @"3", @"4", @"5", @"6", @"7", @"8", @"9", @"0", @"-", @"="],
+        @[@"Tab", @"Q", @"W", @"E", @"R", @"T", @"Y", @"U", @"I", @"O", @"P", @"[", @"]", @"\\"],
+        @[@"CapsLock", @"A", @"S", @"D", @"F", @"G", @"H", @"J", @"K", @"L", @";", @"'", @"Enter"],
+        @[@"Shift", @"Z", @"X", @"C", @"V", @"B", @"N", @"M", @",", @".", @"/", @"ShiftRight"],
+        @[@"Ctrl", @"Alt", @"Space", @"CtrlRight", @"AltRight", @"键盘"],
+        @[@"Insert", @"Delete", @"Home", @"End", @"PageUp", @"PageDown"],
+        @[@"ArrowUp", @"ArrowDown", @"ArrowLeft", @"ArrowRight"],
         @[@"MouseLeft", @"MouseRight", @"MouseMiddle"],
     ];
+    UIScrollView *scroll = [[UIScrollView alloc] init];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    scroll.alwaysBounceVertical = YES;
+    [self.view addSubview:scroll];
     UIStackView *stack = [[UIStackView alloc] init];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 7.0;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:stack];
+    [scroll addSubview:stack];
     for (NSArray<NSString *> *row in rows) {
         UIStackView *line = [[UIStackView alloc] init];
         line.axis = UILayoutConstraintAxisHorizontal;
@@ -4737,6 +4772,8 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
             [key setTitle:name forState:UIControlStateNormal];
             [key setTitleColor:NCLRColor(0.95, 0.95, 0.95, 1.0) forState:UIControlStateNormal];
             key.titleLabel.font = [UIFont monospacedSystemFontOfSize:13.0 weight:UIFontWeightSemibold];
+            key.titleLabel.adjustsFontSizeToFitWidth = YES;
+            key.titleLabel.minimumScaleFactor = 0.6;
             key.backgroundColor = NCLRRaisedSurface();
             key.layer.cornerRadius = 8.0;
             [key.heightAnchor constraintEqualToConstant:44.0].active = YES;
@@ -4746,9 +4783,15 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
         [stack addArrangedSubview:line];
     }
     [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:12.0],
-        [stack.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-12.0],
-        [stack.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:14.0],
+        [scroll.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:12.0],
+        [scroll.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-12.0],
+        [scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:14.0],
+        [scroll.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-12.0],
+        [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
+        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
+        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
     ]];
 }
 
