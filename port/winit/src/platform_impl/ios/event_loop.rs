@@ -107,12 +107,12 @@ impl ActiveEventLoop {
     }
 }
 
-#[derive(Clone)]
 /// `ControlFlow::Exit` on iOS: the app cannot quit itself, but the engine's
 /// run loop can hand control back to the UIKit shell (Quit Game returns to the
 /// launcher). The flag is checked by `run`'s run-loop and by `exiting`.
 static IOS_QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
+#[derive(Clone)]
 pub(crate) struct OwnedDisplayHandle;
 
 impl OwnedDisplayHandle {
