@@ -11,7 +11,7 @@ API subscriptions during loading.
 
 | File | Bytes | Provenance and compatibility |
 |---|---:|---|
-| `horizon-wasm-std-1.99.1.wasm` | 652,157 | Rebuilt byte for byte with Rust 1.99.1 (`58cf8f9c35b355199727627d07ae34a4e2846d67`) and the pinned Horizon SDK. TouchController passes linking, API and initialization checks. |
+| `horizon-wasm-std-1.99.1.wasm` | 652,157 | Rebuilt byte for byte with Rust 1.99.1 (`58cf8f9c35b355199727627d07ae34a4e2846d67`) and the pinned Horizon SDK. The release smoke package passes linking, API and initialization checks. |
 | `horizon-wasm-std.wasm` | 652,933 | Historical compatibility member for core hash `Cs1SJTbsAhpUU`. Exact compiler and SDK provenance remain unverified and are recorded as null in the manifest. |
 
 ## Adding a member
@@ -27,7 +27,7 @@ API subscriptions during loading.
    when introducing a new compatibility family.
 4. Build with `scripts/build-launcher.sh` or `ios/build.sh`. The build validates
    source resources before deleting previous outputs. It checks the final IPA
-   inventory and hashes, then loads TouchController with the production loader
+   inventory and hashes, then loads the smoke package with the production loader
    using the iOS Pulley64 backend. Only a passing archive receives the requested
    output filename and its accompanying identity manifest.
 

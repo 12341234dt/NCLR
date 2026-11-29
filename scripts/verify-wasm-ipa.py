@@ -60,18 +60,18 @@ def verify(ipa, expected):
             command.extend(["--legacy", str(legacy)])
         checked = subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE)
         print(checked.stdout, end="")
-        package = ROOT / "mods/touch-controller/touch_controller.hmod"
+        package = ROOT / "fixtures/wasm-smoke/wasm_smoke.hmod"
+        if not package.exists():
+            raise ValueError("the smoke package was not built; run scripts/build-wasm-smoke.sh")
+        if "package linking, API and initialization passed for 1 packages" not in checked.stdout:
+            raise ValueError("runtime verifier did not confirm smoke package initialization")
         runtime = {
             "backend": "pulley64",
-            "checks": ["loader", "candidate inventory", "shared-library link"],
+            "checks": ["production linker", "API", "initialization"],
+            "package": "wasm_smoke.hmod",
+            "package_sha256": wasm_std.sha256(package),
             "output": checked.stdout,
         }
-        if package.exists():
-            if "package linking, API and initialization passed for 1 packages" not in checked.stdout:
-                raise ValueError("runtime verifier did not confirm representative package initialization")
-            runtime["checks"].extend(["production linker", "API", "initialization"])
-            runtime["package"] = "touch_controller.hmod"
-            runtime["package_sha256"] = wasm_std.sha256(package)
         manifest = {
             "ipa": ipa.name,
             "sha256": hashlib.sha256(ipa.read_bytes()).hexdigest(),

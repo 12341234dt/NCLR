@@ -104,9 +104,9 @@ else
     exit 1
 fi
 
-# The mod API's touch hook, which the TouchController .hmod builds against: a
-# hook declaration, its entry point and the call in the touch path. Applied on
-# top of the iOS patch, so it has to come second.
+# The mod API's touch hook: a hook declaration, its entry point and the call in
+# the touch path. Optional mods may subscribe to it; the engine build does not
+# require any particular package to be present. Applied on top of the iOS patch.
 for patch in mod-api-touch-input; do
     if apply_horizon_patch --check "$ROOT/patches/$patch.patch"; then
         apply_horizon_patch "$ROOT/patches/$patch.patch"

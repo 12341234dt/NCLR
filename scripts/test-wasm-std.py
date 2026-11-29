@@ -62,10 +62,7 @@ def check_loader(verifier, temporary):
     directory.mkdir()
     good = (ROOT / 'ios/wasm-std/horizon-wasm-std-1.99.1.wasm').read_bytes()
     old = (ROOT / 'ios/wasm-std/horizon-wasm-std.wasm').read_bytes()
-    package = ROOT / 'mods/touch-controller/touch_controller.hmod'
-    if not package.exists():
-        print('SKIP TouchController checks: package is not built')
-        return
+    package = ROOT / 'fixtures/wasm-smoke/wasm_smoke.hmod'
     legacy = temporary / 'legacy.wasm'
     base = [verifier, directory, '--load-only', '--legacy', legacy]
     (directory / 'a.wasm').write_bytes(old)
@@ -144,12 +141,12 @@ def check_preparation():
         run(['bash', 'scripts/prepare-horizon.sh'], env=env)
         assert before == {path: (crate / path).read_bytes() for path in paths}
         env['GIT_CEILING_DIRECTORIES'] = str(horizon.parent)
-        for patch in ('pixel-touch-controls', 'mod-api-touch-input', 'ios-all'):
+        for patch in ('mod-api-touch-input', 'ios-all'):
             command = ['git', '-C', horizon, 'apply', '--reverse']
             patch_path = ROOT / f'patches/{patch}.patch'
             run(command + ['--check', patch_path], env=env)
             run(command + [patch_path], env=env)
-        print('PASS fresh vendor tree applies all patches and repeated preparation preserves loader bytes')
+        print('PASS fresh vendor tree applies both patches and repeated preparation preserves loader bytes')
 
 
 def check_ipa(ipa, temporary):
