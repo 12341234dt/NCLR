@@ -1050,8 +1050,16 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     if (gamepad.buttonY.isPressed) buttons |= 1u << 3;
     if (gamepad.leftShoulder.isPressed) buttons |= 1u << 4;
     if (gamepad.rightShoulder.isPressed) buttons |= 1u << 5;
-    if (gamepad.leftTrigger.value > 0.1f) buttons |= 1u << 6;
-    if (gamepad.rightTrigger.value > 0.1f) buttons |= 1u << 7;
+    // A resting trigger reads a few hundredths; sending that as "held" kept
+    // use (or attack) down forever when a trigger was also bound to it, which
+    // is what made placing continue after RB was released. Ignore the noise
+    // and only cross the bit at half travel.
+    float leftTrigger = (float)gamepad.leftTrigger.value;
+    float rightTrigger = (float)gamepad.rightTrigger.value;
+    if (leftTrigger < 0.25f) leftTrigger = 0.0f;
+    if (rightTrigger < 0.25f) rightTrigger = 0.0f;
+    if (leftTrigger > 0.5f) buttons |= 1u << 6;
+    if (rightTrigger > 0.5f) buttons |= 1u << 7;
     if (gamepad.buttonOptions.isPressed) buttons |= 1u << 8;
     if (gamepad.buttonMenu.isPressed) buttons |= 1u << 9;
     if (gamepad.leftThumbstickButton.isPressed) buttons |= 1u << 10;
@@ -1065,8 +1073,8 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
                         (float)gamepad.leftThumbstick.yAxis.value,
                         (float)gamepad.rightThumbstick.xAxis.value,
                         (float)gamepad.rightThumbstick.yAxis.value,
-                        (float)gamepad.leftTrigger.value,
-                        (float)gamepad.rightTrigger.value);
+                        leftTrigger,
+                        rightTrigger);
 }
 
 - (void)stop {
@@ -1737,12 +1745,28 @@ static void NCLRNotePointerAtPixel(CGPoint pixel) {
 
 - (void)attach {
     if (!NCLRVirtualMouseMode) return;
-    if (self.overlay.superview) return;
     UIWindow *window = NCLRGameWindow();
     UIView *game = NCLRFindGameView(window);
-    UIView *host = game ?: (window.rootViewController.view ?: window);
+    if (!game) {
+        // The launcher's window is not where the pad belongs: before the game
+        // window exists this returned the launcher view, and the overlay then
+        // stayed there (hidden) once the game took the screen, which is why a
+        // virtual-mouse drag did nothing at all.
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:UIWindowScene.class]) continue;
+            for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
+                game = NCLRFindGameView(candidate);
+                if (game) break;
+            }
+            if (game) break;
+        }
+    }
+    if (!game) return;
+    if (self.overlay.superview == game) return;
+    if (self.overlay.superview) [self.overlay removeFromSuperview];
+    UIView *host = game;
     CGRect bounds = host.bounds;
-    if (!window || bounds.size.width < 1.0 || bounds.size.height < 1.0) return;
+    if (bounds.size.width < 1.0 || bounds.size.height < 1.0) return;
     self.bounds = bounds.size;
     self.cursor = CGPointMake(bounds.size.width * 0.5, bounds.size.height * 0.5);
     UIView *overlay = [[UIView alloc] initWithFrame:bounds];
