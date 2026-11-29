@@ -1612,13 +1612,7 @@ static void NCLRHideGameWindows(void) {
     // In game only the delta matters; keep the last absolute position for the
     // clicks that land on a menu later, because GCMouse has no position of its
     // own and an unknown pointer must not pin the game cursor to (0, 0).
-    if (self.lockDesired) {
-        if (!self.lockHeld) {
-            // The system is not locked: UIKit reports the pointer absolutely
-            // and notePointerAtPixel turns that into look. GCMouse has no
-            // relative motion here; forwarding any would double the turn.
-            return;
-        }
+    if (self.lockDesired && self.lockHeld) {
         // Locked: the system pointer is hidden and the game draws its own, so
         // this accumulated position is the only cursor there is. It must move
         // with the motion; holding the last UIKit report froze it.
@@ -1629,6 +1623,11 @@ static void NCLRHideGameWindows(void) {
         horizon_ios_hardware_mouse_motion(dx, -dy, position.x, position.y);
         return;
     }
+    // Not locked (iPhone never grants the lock, and iPadOS drops it in Split
+    // View): UIKit's absolute reports and GCMouse's deltas both drive the
+    // cursor. Prefer fresh reports; when they stop (the pointer hidden in a
+    // menu, or no hover on this idiom) fall through to the accumulated
+    // position below instead of returning, which left the cursor frozen.
     // Menus: follow the real system pointer while its reports are fresh; those
     // reports already carry the movement to the camera. Only when UIKit has
     // stopped reporting does GCMouse's own delta drive the cursor.
