@@ -1026,6 +1026,9 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 - (void)gamepadsChanged:(NSNotification *)note {
     (void)note;
     [self pollGamepad:nil];
+    // A controller is an input device like the mouse: its arrival takes the
+    // on-screen key mappings away, its removal brings them back.
+    [self refreshDevices];
 }
 
 /// The controller's state as the engine's `PadState` bit set: A, B, X, Y, the
@@ -1148,8 +1151,8 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     // or Magic Keyboard then ignores every tap, which is what the iOS 17/18
     // reports described (the game starts, the screen does nothing). Only a
     // mouse (or the virtual-mouse drag mode) takes the touch UI away.
-    BOOL pointer = hasMouse || NCLRVirtualMouseMode;
-    horizon_ios_set_hardware_input(pointer ? 1 : 0, pointer ? 1 : 0);
+    BOOL pointer = hasMouse || NCLRVirtualMouseMode || self.controller != nil;
+    horizon_ios_set_hardware_input(pointer ? 1 : 0, (hasMouse || NCLRVirtualMouseMode) ? 1 : 0);
     (void)hasKeyboard;
     [self refreshPointerLock];
     [self syncSystemPointerHidden];

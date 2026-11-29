@@ -2057,7 +2057,7 @@ index 22e0915..677fc74 100644
              && let Some(window) = &self.window
          {
 diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
-index 026382e..9289a31 100644
+index 026382e..abec3bf 100644
 --- a/crates/horizon-client/src/game/interface/pad/mod.rs
 +++ b/crates/horizon-client/src/game/interface/pad/mod.rs
 @@ -56,6 +56,10 @@ pub(super) struct Pads {
@@ -2071,7 +2071,7 @@ index 026382e..9289a31 100644
      /// The virtual pad was in use at the last poll.
      virtual_input: bool,
      /// Buttons a `pad ... tap` releases at the next poll.
-@@ -282,6 +286,11 @@ impl Pads {
+@@ -282,6 +286,22 @@ impl Pads {
          edges
      }
  
@@ -2080,10 +2080,21 @@ index 026382e..9289a31 100644
 +        self.touch_input = state != PadState::default();
 +        self.injected = state;
 +    }
++
++    /// A real controller the shell read through GameController. Unlike the
++    /// touch controls this is a pad: menus get its cursor and its held attack,
++    /// and the touch paths that clear a virtual pad must leave it alone.
++    pub(super) fn inject_controller_state(&mut self, state: PadState) {
++        self.touch_input = false;
++        self.injected = state;
++        if state != PadState::default() {
++            self.in_use = true;
++        }
++    }
      /// A replay's pad button, in place of `pad`'s line.
      pub(super) fn inject_button(&mut self, button: Button, down: bool) {
          self.injected.set(button, down);
-@@ -432,6 +441,12 @@ impl Game<'_> {
+@@ -432,6 +452,12 @@ impl Game<'_> {
          self.ui.options.pad_glyphs = Glyphs::of(&self.settings.controller, self.pad.style);
          self.ui.options.pad_driving = self.pad.in_use && self.pad_focus_mode();
          let mut state = hardware.merge(&self.pad.injected);
@@ -2096,7 +2107,7 @@ index 026382e..9289a31 100644
          let activity = self.pad.activity.observe(&state, &self.settings.controller);
          for (i, (stick, deadzone)) in [
              (&mut state.left, self.settings.controller.move_deadzone),
-@@ -453,7 +468,7 @@ impl Game<'_> {
+@@ -453,7 +479,7 @@ impl Game<'_> {
          }
          let threshold = self.settings.controller.trigger_threshold;
          let edges = self.pad.edges.update(&state, threshold);
@@ -2105,7 +2116,7 @@ index 026382e..9289a31 100644
              self.last_input = Instant::now();
              self.pad.in_use = true;
              self.pad.keyboard_took_over = false;
-@@ -667,6 +682,28 @@ impl Game<'_> {
+@@ -667,6 +693,28 @@ impl Game<'_> {
                  }
                  Ok(())
              }
@@ -2135,10 +2146,18 @@ index 026382e..9289a31 100644
                  if self.settings.controller.toggle_sneak && !self.settings.toggle_crouch =>
              {
 diff --git a/crates/horizon-client/src/game/interface/play_input.rs b/crates/horizon-client/src/game/interface/play_input.rs
-index 9f0fa37..0a913d0 100644
+index 9f0fa37..5c8e901 100644
 --- a/crates/horizon-client/src/game/interface/play_input.rs
 +++ b/crates/horizon-client/src/game/interface/play_input.rs
-@@ -286,6 +286,12 @@ impl Game<'_> {
+@@ -1,6 +1,7 @@
+ //! Key and mouse mappings in play: toggled sneak and sprint, keys after rebinding, keys held
+ //! across screens, the hotbar's wheel and bumper steps, and mouse buttons while playing.
+ use super::*;
++use horizon_client_input::gamepad::Button;
+ 
+ fn studio_replay_shortcut(key: KeyCode) -> bool {
+     matches!(
+@@ -286,6 +287,12 @@ impl Game<'_> {
              return;
          }
          self.was_playing = playing;
@@ -2151,6 +2170,33 @@ index 9f0fa37..0a913d0 100644
          let options = [
              self.settings.toggle_crouch,
              self.settings.toggle_sprint,
+@@ -384,6 +391,26 @@ impl Game<'_> {
+         match source {
+             Source::Keyboard | Source::Agent | Source::Mod => self.input_holds(mapping),
+             Source::Pad => {
++                // A controller holds attack through its trigger (or the bit
++                // the shell sends with it), not through `physical_buttons`:
++                // without this the touch path cleared the attack every frame,
++                // so holding the trigger never mined a block.
++                let pad_holds = match button {
++                    MouseButton::Left => {
++                        self.pad.state.held(Button::RightTrigger)
++                            || self.pad.state.triggers[1]
++                                > self.settings.controller.trigger_threshold
++                    }
++                    MouseButton::Right => {
++                        self.pad.state.held(Button::LeftTrigger)
++                            || self.pad.state.triggers[0]
++                                > self.settings.controller.trigger_threshold
++                    }
++                    _ => false,
++                };
++                if pad_holds {
++                    return true;
++                }
+                 let keys = &self.settings.keys;
+                 self.physical_buttons
+                     .iter()
 diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
 index 16664ff..e749b99 100644
 --- a/crates/horizon-client/src/game/interface/pointer_capture.rs
@@ -2999,7 +3045,7 @@ index ee73abf..3704fed 100644
      pub(super) fn facts(&self) -> &BlockFacts {
          &self.core.facts
 diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
-index 6a86a75..23a0654 100644
+index 6a86a75..2eaa065 100644
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
 @@ -312,9 +312,37 @@ impl Game<'_> {
@@ -3033,7 +3079,7 @@ index 6a86a75..23a0654 100644
 +        }
 +        #[cfg(target_os = "ios")]
 +        if let Some(controller) = crate::entry::ios_gamepad() {
-+            self.pad.inject_state(controller);
++            self.pad.inject_controller_state(controller);
 +        }
 +        let attack_clicked = self.apply_touch_key_events();
 +        self.apply_touch_attack(touch_attack, attack_clicked);
