@@ -1045,7 +1045,32 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     [self reconcileButtons];
 }
 
+/// Whether `view` is the view winit draws the game into (`WinitView`). The app
+/// keeps a launcher window beside the game's; pointer positions are only
+/// meaningful in the game's own view, and taking them from the other window is
+/// an offset between the system pointer and the game's cursor.
+static BOOL NCLRIsGameView(UIView *view) {
+    if (!view) return NO;
+    return [NSStringFromClass(view.class) containsString:@"Winit"];
+}
+
+/// The window the game draws into, when it is on screen.
+static UIWindow *NCLRGameWindow(void) {
+    UIWindow *fallback = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
+            if (candidate.hidden || candidate.alpha < 0.01) continue;
+            if (NCLRIsGameView(candidate.rootViewController.view)) return candidate;
+            if (!candidate.isKeyWindow && !fallback) fallback = candidate;
+        }
+    }
+    return fallback;
+}
+
 - (UIWindow *)keyWindowForPointer {
+    UIWindow *game = NCLRGameWindow();
+    if (game) return game;
     UIWindow *fallback = nil;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
@@ -1066,6 +1091,13 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 - (UIView *)pointerTargetView {
     UIWindow *window = [self keyWindowForPointer];
     UIView *view = window.rootViewController.view;
+    static BOOL logged;
+    if (!logged && view) {
+        logged = YES;
+        NCLRLog(@"pointer: target %@ %.0fx%.0f scale %.1f",
+                NSStringFromClass(view.class), view.bounds.size.width,
+                view.bounds.size.height, view.contentScaleFactor);
+    }
     return view ?: window;
 }
 
@@ -1377,7 +1409,8 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     // Hover reports can be missed when the view appeared after start(); attach
     // on the first mouse report as well.
     [self ensureHoverForView:[self pointerTargetView]];
-    UIWindow *window = nil;
+    UIWindow *window = NCLRGameWindow();
+    if (!window) {
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
@@ -1387,6 +1420,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
             }
         }
         if (window) break;
+    }
     }
     if (!window) {
         for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
