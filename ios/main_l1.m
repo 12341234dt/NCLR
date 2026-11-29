@@ -1048,7 +1048,12 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     }
     BOOL hasKeyboard = self.keyboard != nil;
     BOOL hasMouse = self.mouse != nil;
-    horizon_ios_set_hardware_input((hasKeyboard || hasMouse) ? 1 : 0, hasMouse ? 1 : 0);
+    // A hardware keyboard must not count as "no touch": an iPad with a Smart
+    // or Magic Keyboard then ignores every tap, which is what the iOS 17/18
+    // reports described (the game starts, the screen does nothing). Only a
+    // mouse takes the pointer and the touch UI away.
+    horizon_ios_set_hardware_input(hasMouse ? 1 : 0, hasMouse ? 1 : 0);
+    (void)hasKeyboard;
     [self refreshPointerLock];
     [self syncSystemPointerHidden];
     [self reconcileButtons];

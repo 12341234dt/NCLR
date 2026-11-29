@@ -2399,6 +2399,27 @@ index c748964..39bcc47 100644
          }
      }
  
+diff --git a/crates/horizon-client/src/game/interface/startup_menu.rs b/crates/horizon-client/src/game/interface/startup_menu.rs
+index 0358ca2..422138b 100644
+--- a/crates/horizon-client/src/game/interface/startup_menu.rs
++++ b/crates/horizon-client/src/game/interface/startup_menu.rs
+@@ -1441,6 +1441,16 @@ impl Loading {
+         {
+             key_focus::draw_outline(&gui.atlas, batch, focus);
+         }
++        // With a hardware mouse the shell hides the system pointer; the title
++        // is not drawn by Game::hud_layers, so without this the boot and title
++        // screens have no pointer at all even though the game has one.
++        #[cfg(target_os = "ios")]
++        if crate::entry::ios_hardware_mouse() {
++            let (x, y) = self.menu.cursor;
++            let rgba = horizon_client_render::hud::rgba;
++            batch.fill(&gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
++            batch.fill(&gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));
++        }
+         // No ClientHost exists while resources load. Toast candidates are
+         // admitted on handoff to Game, before their first animation or sound.
+     }
 diff --git a/crates/horizon-client/src/game/modding/native_mapping_presses.rs b/crates/horizon-client/src/game/modding/native_mapping_presses.rs
 index fd96e76..abd3ae4 100644
 --- a/crates/horizon-client/src/game/modding/native_mapping_presses.rs
