@@ -29,6 +29,12 @@ if nclr_uses_swift_sidebar "$MAIN_SOURCE"; then
     grep -Eq '@objc\(NCLRSidebarController\)' "$ROOT/ios/NCLRSidebar.swift"
 fi
 
+if nclr_uses_touchpad_layout "$MAIN_SOURCE"; then
+    test -s "$ROOT/ios/NCLRTouchpad.m"
+    test -s "$ROOT/ios/NCLRTouchpad.h"
+    test -s "$ROOT/assets/bedrock-touch/custom_button.png"
+fi
+
 if [ "$COMPILE" = 1 ]; then
     nclr_configure_ios_toolchain
     OBJECT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nclr-source-check.XXXXXX")"

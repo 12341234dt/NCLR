@@ -58,6 +58,11 @@ PY
 grep -Fq 'downloadConcurrencyChanged:' "$UPLOAD/symbols.txt"
 grep -Fq 'NCLRResourceDownloadConcurrency' "$UPLOAD/symbols.txt"
 
+if nclr_uses_touchpad_layout "$SOURCE"; then
+    grep -Fq 'NCLRTouchpadEditorController' "$UPLOAD/symbols.txt"
+    cmp "$ROOT/assets/bedrock-touch/custom_button.png" "$APP/touchpad-assets/custom_button.png"
+fi
+
 if nclr_uses_swift_sidebar "$SOURCE"; then
     grep -Eq '[[:space:]]_OBJC_CLASS_\$_NCLRSidebarController$' "$UPLOAD/symbols.txt"
     grep -Fq 's11NCLRSidebar' "$UPLOAD/symbols.txt"

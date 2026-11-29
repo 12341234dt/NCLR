@@ -141,12 +141,13 @@ def check_preparation():
         run(['bash', 'scripts/prepare-horizon.sh'], env=env)
         assert before == {path: (crate / path).read_bytes() for path in paths}
         env['GIT_CEILING_DIRECTORIES'] = str(horizon.parent)
-        for patch in ('mod-api-touch-input', 'ios-all'):
+        for patch in ('touchpad-hardware-mode', 'touchpad-layout', 'pixel-touch-controls',
+                      'mod-api-touch-input', 'ios-all'):
             command = ['git', '-C', horizon, 'apply', '--reverse']
             patch_path = ROOT / f'patches/{patch}.patch'
             run(command + ['--check', patch_path], env=env)
             run(command + [patch_path], env=env)
-        print('PASS fresh vendor tree applies both patches and repeated preparation preserves loader bytes')
+        print('PASS fresh vendor tree applies the overlays and repeated preparation preserves loader bytes')
 
 
 def check_ipa(ipa, temporary):

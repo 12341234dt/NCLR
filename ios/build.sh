@@ -87,11 +87,14 @@ nclr_compile_ios_sources "$MAIN_SOURCE" "$OUT/Objects"
     -framework SceneKit \
     -framework CoreMotion \
     -framework GameController \
+    -framework ImageIO \
+    -framework UniformTypeIdentifiers \
     "${IOS_OBJECTS[@]}" \
     "$STATIC_LIB" \
     -o "$APP/$APP_NAME"
 
 cp "$INFO_PLIST" "$APP/Info.plist"
+nclr_stage_touchpad_resources "$MAIN_SOURCE" "$APP"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$APP/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $APP_NAME" "$APP/Info.plist"
