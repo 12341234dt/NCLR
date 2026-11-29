@@ -1793,8 +1793,11 @@ static void NCLRNotePointerAtPixel(CGPoint pixel) {
     [pan setTranslation:CGPointZero inView:view];
     CGFloat scale = view.contentScaleFactor > 0.0 ? view.contentScaleFactor : 1.0;
     self.cursor = CGPointMake(MAX(0.0, MIN(self.bounds.width, self.cursor.x + translation.x)), MAX(0.0, MIN(self.bounds.height, self.cursor.y + translation.y)));
-    
-    [self flushDeltaX:translation.x * scale deltaY:translation.y * scale];
+    // The cursor itself moves one point per point (so it stays under the
+    // finger); the look it turns follows the mouse sensitivity setting.
+    CGFloat sensitivity = NCLRMouseSensitivity;
+    [self flushDeltaX:translation.x * scale * sensitivity
+               deltaY:translation.y * scale * sensitivity];
 }
 
 - (void)flushDeltaX:(CGFloat)dx deltaY:(CGFloat)dy {
@@ -5879,7 +5882,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     hint.numberOfLines = 0;
     self.mouseSensitivitySlider = [[UISlider alloc] init];
     self.mouseSensitivitySlider.minimumValue = 0.5;
-    self.mouseSensitivitySlider.maximumValue = 5.0;
+    self.mouseSensitivitySlider.maximumValue = 10.0;
     self.mouseSensitivitySlider.value = NCLRKeymap.shared.mouseSensitivity;
     self.mouseSensitivitySlider.minimumTrackTintColor = NCLRAccent();
     self.mouseSensitivitySlider.accessibilityLabel = @"鼠标灵敏度";
