@@ -141,8 +141,8 @@ def check_preparation():
         run(['bash', 'scripts/prepare-horizon.sh'], env=env)
         assert before == {path: (crate / path).read_bytes() for path in paths}
         env['GIT_CEILING_DIRECTORIES'] = str(horizon.parent)
-        for patch in ('touchpad-hardware-mode', 'touchpad-layout', 'pixel-touch-controls',
-                      'mod-api-touch-input', 'ios-all'):
+        for patch in ('touchpad-opacity', 'touchpad-hardware-mode', 'touchpad-layout',
+                      'pixel-touch-controls', 'mod-api-touch-input', 'ios-all'):
             command = ['git', '-C', horizon, 'apply', '--reverse']
             patch_path = ROOT / f'patches/{patch}.patch'
             run(command + ['--check', patch_path], env=env)

@@ -84,6 +84,7 @@ TOUCH_REMOVED=false
 PIXEL_REMOVED=false
 TOUCHPAD_REMOVED=false
 TOUCHPAD_HARDWARE_REMOVED=false
+TOUCHPAD_OPACITY_REMOVED=false
 restore_touch_overlay() {
     if "$TOUCH_REMOVED"; then
         apply_horizon_patch "$ROOT/patches/mod-api-touch-input.patch"
@@ -97,11 +98,18 @@ restore_touch_overlay() {
     if "$TOUCHPAD_HARDWARE_REMOVED"; then
         apply_horizon_patch "$ROOT/patches/touchpad-hardware-mode.patch"
     fi
+    if "$TOUCHPAD_OPACITY_REMOVED"; then
+        apply_horizon_patch "$ROOT/patches/touchpad-opacity.patch"
+    fi
 }
 trap restore_touch_overlay EXIT
 
 # The touch overlay changes lines introduced by ios-all.patch. Remove that
 # known overlay before checking the base patch, then reapply it below.
+if apply_horizon_patch --reverse --check "$ROOT/patches/touchpad-opacity.patch" 2>/dev/null; then
+    apply_horizon_patch --reverse "$ROOT/patches/touchpad-opacity.patch"
+    TOUCHPAD_OPACITY_REMOVED=true
+fi
 if apply_horizon_patch --reverse --check "$ROOT/patches/touchpad-hardware-mode.patch" 2>/dev/null; then
     apply_horizon_patch --reverse "$ROOT/patches/touchpad-hardware-mode.patch"
     TOUCHPAD_HARDWARE_REMOVED=true
@@ -131,7 +139,7 @@ fi
 # The mod API's touch hook: a hook declaration, its entry point and the call in
 # the touch path. Optional mods may subscribe to it; the engine build does not
 # require any particular package to be present. Applied on top of the iOS patch.
-for patch in mod-api-touch-input pixel-touch-controls touchpad-layout touchpad-hardware-mode; do
+for patch in mod-api-touch-input pixel-touch-controls touchpad-layout touchpad-hardware-mode touchpad-opacity; do
     if apply_horizon_patch --check "$ROOT/patches/$patch.patch"; then
         apply_horizon_patch "$ROOT/patches/$patch.patch"
     elif apply_horizon_patch --reverse --check "$ROOT/patches/$patch.patch"; then
@@ -145,6 +153,7 @@ for patch in mod-api-touch-input pixel-touch-controls touchpad-layout touchpad-h
         pixel-touch-controls) PIXEL_REMOVED=false ;;
         touchpad-layout) TOUCHPAD_REMOVED=false ;;
         touchpad-hardware-mode) TOUCHPAD_HARDWARE_REMOVED=false ;;
+        touchpad-opacity) TOUCHPAD_OPACITY_REMOVED=false ;;
     esac
 done
 

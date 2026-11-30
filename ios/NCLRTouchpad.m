@@ -15,6 +15,7 @@ static NSString *const NCLRShowInKeyboardMouseMode = @"showInKeyboardMouseMode";
 static const NSUInteger NCLRTouchpadMaxPNGBytes = 20 * 1024 * 1024;
 static const CGFloat NCLRTouchpadMinSize = 0.045;
 static const CGFloat NCLRTouchpadMaxSize = 0.90;
+static const CGFloat NCLRTouchpadMinimumOpacity = 0.15;
 
 static NSArray<NSString *> *NCLRTouchpadScenes(void) {
     return @[@"world", @"inventory", @"pause"];
@@ -33,6 +34,13 @@ static CGFloat NCLRTouchpadNumber(id value, CGFloat fallback) {
         CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) return fallback;
     CGFloat number = [value doubleValue];
     return isfinite(number) ? number : fallback;
+}
+
+// A control without its own opacity keeps 100%; the touchpad-level value
+// scales everything once on top of it. Zero stays visible enough to edit.
+static CGFloat NCLRTouchpadOpacity(id value) {
+    return NCLRTouchpadClamp(NCLRTouchpadNumber(value, 1.0),
+                             NCLRTouchpadMinimumOpacity, 1.0);
 }
 
 static NSString *NCLRTouchpadBackgroundName(id value) {
@@ -149,7 +157,7 @@ static NCLRTouchpadRecord *NCLRTouchpadNormalizeRecord(NSString *scene, id value
         @"id": identifier,
         @"x": @(NCLRTouchpadClamp(NCLRTouchpadNumber(input[@"x"], factory ? factory->x : 0.5), 0, 1)),
         @"y": @(NCLRTouchpadClamp(NCLRTouchpadNumber(input[@"y"], factory ? factory->y : 0.5), 0, 1)),
-        @"width": @(width), @"height": @(height)
+        @"width": @(width), @"height": @(height), @"opacity": @(NCLRTouchpadOpacity(input[@"opacity"]))
     } mutableCopy];
     id hardwareVisibility = input[NCLRShowInKeyboardMouseMode];
     if (hardwareVisibility && CFGetTypeID((__bridge CFTypeRef)hardwareVisibility) == CFBooleanGetTypeID()) {
@@ -237,6 +245,7 @@ static NSData *NCLRTouchpadReadImage(NSURL *url, NSError **error) {
 
 @synthesize movement = _movement;
 @synthesize interaction = _interaction;
+@synthesize opacity = _opacity;
 
 - (instancetype)initWithDocumentsDirectory:(NSString *)documentsDirectory {
     self = [super init];
@@ -244,6 +253,7 @@ static NSData *NCLRTouchpadReadImage(NSURL *url, NSError **error) {
     _documentsDirectory = [documentsDirectory copy];
     _movement = @"dpad";
     _interaction = @"touch";
+    _opacity = 1.0;
     _layouts = NCLRTouchpadEmptyLayouts();
     _backgroundCache = [[NSCache alloc] init];
     _backgroundCache.totalCostLimit = 24 * 1024 * 1024;
@@ -277,6 +287,7 @@ static NSData *NCLRTouchpadReadImage(NSURL *url, NSError **error) {
     }
     _movement = [json[@"movement"] isEqual:@"joystick"] ? @"joystick" : @"dpad";
     _interaction = [json[@"interaction"] isEqual:@"crosshair"] ? @"crosshair" : @"touch";
+    _opacity = NCLRTouchpadOpacity(json[@"opacity"]);
     NSDictionary *rawLayouts = [json[@"layouts"] isKindOfClass:NSDictionary.class] ? json[@"layouts"] : @{};
     NSMutableDictionary *layouts = [NSMutableDictionary dictionary];
     for (NSString *scene in NCLRTouchpadScenes()) {
@@ -308,6 +319,13 @@ static NSData *NCLRTouchpadReadImage(NSURL *url, NSError **error) {
     [NSNotificationCenter.defaultCenter postNotificationName:NCLRTouchpadChanged object:self];
 }
 
+- (void)setOpacity:(CGFloat)opacity {
+    CGFloat value = NCLRTouchpadClamp(opacity, NCLRTouchpadMinimumOpacity, 1.0);
+    if (_opacity == value) return;
+    _opacity = value;
+    [NSNotificationCenter.defaultCenter postNotificationName:NCLRTouchpadChanged object:self];
+}
+
 - (UIImage *)backgroundImageNamed:(NSString *)name {
     NSString *filename = NCLRTouchpadBackgroundName(name);
     if (!filename) return nil;
@@ -334,7 +352,8 @@ static NSData *NCLRTouchpadReadImage(NSURL *url, NSError **error) {
         return NO;
     }
     NSDictionary *json = @{
-        @"version": @1, @"movement": self.movement, @"interaction": self.interaction, @"layouts": layouts
+        @"version": @1, @"movement": self.movement, @"interaction": self.interaction,
+        @"opacity": @(self.opacity), @"layouts": layouts
     };
     NSData *data = [NSJSONSerialization dataWithJSONObject:json
                      options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:error];
@@ -456,7 +475,7 @@ static UIImage *NCLRTouchpadSprite(NSString *name) {
     return image;
 }
 
-static void NCLRTouchpadDrawPanel(CGRect rect, BOOL custom) {
+static void NCLRTouchpadDrawPanel(CGRect rect, BOOL custom, CGFloat alpha) {
     static UIImage *customPanel;
     static UIImage *builtinPanel;
     static dispatch_once_t onceToken;
@@ -469,20 +488,20 @@ static void NCLRTouchpadDrawPanel(CGRect rect, BOOL custom) {
     });
     UIImage *panel = custom ? customPanel : builtinPanel;
     if (panel) {
-        [panel drawInRect:rect];
+        [panel drawInRect:rect blendMode:kCGBlendModeNormal alpha:alpha];
     } else {
         UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(rect, 0.5, 0.5) cornerRadius:3];
-        [UIColor.tertiarySystemFillColor setFill];
+        [[UIColor.tertiarySystemFillColor colorWithAlphaComponent:alpha] setFill];
         [path fill];
-        [UIColor.separatorColor setStroke];
+        [[UIColor.separatorColor colorWithAlphaComponent:alpha] setStroke];
         [path stroke];
     }
 }
 
-static void NCLRTouchpadDrawArt(CGRect rect, NSString *spriteName, NSString *symbol) {
+static void NCLRTouchpadDrawArt(CGRect rect, NSString *spriteName, NSString *symbol, CGFloat alpha) {
     UIImage *image = NCLRTouchpadSprite(spriteName);
     if (image) {
-        [image drawInRect:rect];
+        [image drawInRect:rect blendMode:kCGBlendModeNormal alpha:alpha];
         return;
     }
     image = [[UIImage systemImageNamed:symbol] imageWithTintColor:UIColor.labelColor
@@ -491,21 +510,22 @@ static void NCLRTouchpadDrawArt(CGRect rect, NSString *spriteName, NSString *sym
     CGFloat fit = MIN(CGRectGetWidth(rect) / image.size.width, CGRectGetHeight(rect) / image.size.height) * 0.65;
     CGSize size = CGSizeMake(image.size.width * fit, image.size.height * fit);
     [image drawInRect:CGRectMake(CGRectGetMidX(rect) - size.width / 2, CGRectGetMidY(rect) - size.height / 2,
-                                  size.width, size.height)];
+                                  size.width, size.height)
+             blendMode:kCGBlendModeNormal alpha:alpha];
 }
 
-static void NCLRTouchpadDrawMovement(CGRect rect, BOOL joystick) {
+static void NCLRTouchpadDrawMovement(CGRect rect, BOOL joystick, CGFloat alpha) {
     if (joystick) {
         UIImage *frame = NCLRTouchpadSprite(@"03_joystick/joystick_frame");
         UIImage *knob = NCLRTouchpadSprite(@"03_joystick/joystick_knob");
         CGRect knobRect = CGRectInset(rect, CGRectGetWidth(rect) / 4, CGRectGetHeight(rect) / 4);
         if (frame && knob) {
-            [frame drawInRect:rect];
-            [knob drawInRect:knobRect];
+            [frame drawInRect:rect blendMode:kCGBlendModeNormal alpha:alpha];
+            [knob drawInRect:knobRect blendMode:kCGBlendModeNormal alpha:alpha];
         } else {
-            [UIColor.secondaryLabelColor setStroke];
+            [[UIColor.secondaryLabelColor colorWithAlphaComponent:alpha] setStroke];
             [[UIBezierPath bezierPathWithOvalInRect:CGRectInset(rect, 0.5, 0.5)] stroke];
-            [UIColor.tertiaryLabelColor setFill];
+            [[UIColor.tertiaryLabelColor colorWithAlphaComponent:alpha] setFill];
             [[UIBezierPath bezierPathWithOvalInRect:knobRect] fill];
         }
         return;
@@ -519,7 +539,7 @@ static void NCLRTouchpadDrawMovement(CGRect rect, BOOL joystick) {
     for (NSUInteger index = 0; index < sprites.count; index++) {
         CGRect button = CGRectMake(rect.origin.x + offsets[index].x * cell, rect.origin.y + offsets[index].y * cell,
                                    cell, cell);
-        NCLRTouchpadDrawArt(button, sprites[index], symbols[index]);
+        NCLRTouchpadDrawArt(button, sprites[index], symbols[index], alpha);
     }
 }
 
@@ -529,7 +549,7 @@ static NSString *NCLRTouchpadRecordLabel(NSString *scene, NCLRTouchpadRecord *re
     return control ? control->label : nil;
 }
 
-static void NCLRTouchpadDrawLabel(NSString *label, CGRect bounds, BOOL overArt) {
+static void NCLRTouchpadDrawLabel(NSString *label, CGRect bounds, BOOL overArt, CGFloat alpha) {
     if (label.length == 0 || bounds.size.width < 8 || bounds.size.height < 8) return;
     CGFloat size = MIN(MAX(bounds.size.height * 0.40, 9), 18);
     UIFont *font = [UIFont systemFontOfSize:size weight:UIFontWeightSemibold];
@@ -543,14 +563,15 @@ static void NCLRTouchpadDrawLabel(NSString *label, CGRect bounds, BOOL overArt) 
     paragraph.lineBreakMode = NSLineBreakByTruncatingTail;
     NSMutableDictionary *attributes = [@{
         NSFontAttributeName: font,
-        NSForegroundColorAttributeName: overArt ? UIColor.whiteColor : UIColor.labelColor,
+        NSForegroundColorAttributeName: [(overArt ? UIColor.whiteColor : UIColor.labelColor)
+            colorWithAlphaComponent:alpha],
         NSParagraphStyleAttributeName: paragraph
     } mutableCopy];
     if (overArt) {
         NSShadow *shadow = [[NSShadow alloc] init];
         shadow.shadowBlurRadius = 2;
         shadow.shadowOffset = CGSizeMake(0, 1);
-        shadow.shadowColor = UIColor.blackColor;
+        shadow.shadowColor = [UIColor.blackColor colorWithAlphaComponent:alpha * 0.75];
         attributes[NSShadowAttributeName] = shadow;
     }
     CGFloat lineHeight = font.lineHeight;
@@ -628,21 +649,25 @@ static void NCLRTouchpadDrawLabel(NSString *label, CGRect bounds, BOOL overArt) 
         CGRect rect = NCLRTouchpadRect(record, self.bounds.size);
         if ([identifier isEqualToString:self.selectedIdentifier]) selected = rect;
 
+        // The page-level opacity scales every control; the control's own value
+        // is applied on top, so both layers stay independent.
+        CGFloat alpha = NCLRTouchpadClamp(self.profile.opacity, NCLRTouchpadMinimumOpacity, 1.0) *
+                        NCLRTouchpadOpacity(record[@"opacity"]);
         const NCLRTouchpadControl *control = NCLRTouchpadFindControl(self.scene, identifier);
         if ([identifier isEqualToString:@"move"]) {
-            NCLRTouchpadDrawMovement(rect, [self.profile.movement isEqualToString:@"joystick"]);
+            NCLRTouchpadDrawMovement(rect, [self.profile.movement isEqualToString:@"joystick"], alpha);
         } else if (control) {
             if ([identifier isEqualToString:@"escape"]) {
-                NCLRTouchpadDrawPanel(rect, NO);
-                NCLRTouchpadDrawLabel(@"ESC", rect, YES);
+                NCLRTouchpadDrawPanel(rect, NO, alpha);
+                NCLRTouchpadDrawLabel(@"ESC", rect, YES, alpha);
             } else if ([identifier isEqualToString:@"inventory"]) {
-                NCLRTouchpadDrawPanel(rect, NO);
+                NCLRTouchpadDrawPanel(rect, NO, alpha);
                 CGFloat height = rect.size.height * 0.15;
                 CGRect dots = CGRectMake(rect.origin.x + rect.size.width * 0.2,
                     CGRectGetMidY(rect) - height / 2, rect.size.width * 0.6, height);
-                NCLRTouchpadDrawArt(dots, control->sprite, control->symbol);
+                NCLRTouchpadDrawArt(dots, control->sprite, control->symbol, alpha);
             } else {
-                NCLRTouchpadDrawArt(rect, control->sprite, control->symbol);
+                NCLRTouchpadDrawArt(rect, control->sprite, control->symbol, alpha);
             }
         } else {
             NSString *name = record[@"background"];
@@ -651,12 +676,13 @@ static void NCLRTouchpadDrawLabel(NSString *label, CGRect bounds, BOOL overArt) 
                 CGFloat scale = MIN(rect.size.width / image.size.width, rect.size.height / image.size.height);
                 CGSize size = CGSizeMake(image.size.width * scale, image.size.height * scale);
                 [image drawInRect:CGRectMake(CGRectGetMidX(rect) - size.width / 2,
-                    CGRectGetMidY(rect) - size.height / 2, size.width, size.height)];
+                    CGRectGetMidY(rect) - size.height / 2, size.width, size.height)
+                         blendMode:kCGBlendModeNormal alpha:alpha];
             } else {
-                NCLRTouchpadDrawPanel(rect, YES);
+                NCLRTouchpadDrawPanel(rect, YES, alpha);
             }
             NCLRTouchpadDrawLabel(NCLRTouchpadRecordLabel(self.scene, record), rect,
-                                  image != nil || NCLRTouchpadSprite(@"custom_button") != nil);
+                                  image != nil || NCLRTouchpadSprite(@"custom_button") != nil, alpha);
         }
     }
     if (!CGRectIsNull(selected)) {
@@ -1076,6 +1102,8 @@ static NSString *NCLRTouchpadKeysTitle(NSArray<NSString *> *keys) {
 @property (nonatomic, strong) UISlider *ySlider;
 @property (nonatomic, strong) UISlider *sizeSlider;
 @property (nonatomic, strong) UISlider *widthSlider;
+@property (nonatomic, strong) UISlider *opacitySlider;
+@property (nonatomic, strong) UILabel *opacityValue;
 @end
 
 @implementation NCLRTouchpadEditorController
@@ -1349,6 +1377,27 @@ static NSString *NCLRTouchpadKeysTitle(NSArray<NSString *> *keys) {
     return row;
 }
 
+- (UIStackView *)opacityRow {
+    UISlider *slider = [self geometrySlider:@"不透明度" min:NCLRTouchpadMinimumOpacity max:1.0];
+    slider.accessibilityIdentifier = @"nclr.touchpad.control-opacity";
+    slider.accessibilityValue = @"100%";
+    [slider removeTarget:self action:@selector(geometryChanged:) forControlEvents:UIControlEventValueChanged];
+    [slider addTarget:self action:@selector(opacityChanged:) forControlEvents:UIControlEventValueChanged];
+    UILabel *value = [self label:@"100%" style:UIFontTextStyleFootnote];
+    value.textAlignment = NSTextAlignmentRight;
+    value.accessibilityLabel = @"不透明度百分比";
+    [value.widthAnchor constraintGreaterThanOrEqualToConstant:42].active = YES;
+    UILabel *title = [self label:@"不透明度" style:UIFontTextStyleFootnote];
+    title.isAccessibilityElement = NO;
+    UIStackView *sliderRow = [[UIStackView alloc] initWithArrangedSubviews:@[slider, value]];
+    sliderRow.alignment = UIStackViewAlignmentCenter;
+    sliderRow.spacing = 8;
+    UIStackView *row = [self column:@[title, sliderRow] spacing:2];
+    self.opacitySlider = slider;
+    self.opacityValue = value;
+    return row;
+}
+
 - (void)addSwitch:(NSString *)title on:(BOOL)on action:(SEL)action {
     UISwitch *toggle = [[UISwitch alloc] init];
     toggle.on = on;
@@ -1397,6 +1446,8 @@ static NSString *NCLRTouchpadKeysTitle(NSArray<NSString *> *keys) {
         [self.inspector addArrangedSubview:[self geometryRow:self.widthSlider]];
     }
     [self syncGeometryControls];
+    [self.inspector addArrangedSubview:[self opacityRow]];
+    [self syncOpacityControls];
     if (record[@"key"]) [self addButtonProperties:record];
 }
 
@@ -1425,6 +1476,23 @@ static NSString *NCLRTouchpadKeysTitle(NSArray<NSString *> *keys) {
         record[@"width"] = @(width * scale);
         record[@"height"] = @(height * scale);
     }
+    [self updateRecord:record];
+}
+
+- (void)syncOpacityControls {
+    NCLRTouchpadRecord *record = [self selectedRecord];
+    CGFloat opacity = NCLRTouchpadOpacity(record[@"opacity"]);
+    self.opacitySlider.value = opacity;
+    self.opacityValue.text = [NSString stringWithFormat:@"%.0f%%", opacity * 100.0];
+    self.opacitySlider.accessibilityValue = self.opacityValue.text;
+}
+
+- (void)opacityChanged:(UISlider *)sender {
+    NSMutableDictionary *record = [[self selectedRecord] mutableCopy];
+    if (!record) return;
+    record[@"opacity"] = @(NCLRTouchpadOpacity(@(sender.value)));
+    self.opacityValue.text = [NSString stringWithFormat:@"%.0f%%", sender.value * 100.0];
+    sender.accessibilityValue = self.opacityValue.text;
     [self updateRecord:record];
 }
 
@@ -1504,7 +1572,8 @@ static NSString *NCLRTouchpadKeysTitle(NSArray<NSString *> *keys) {
 - (void)addButton {
     NSString *identifier = [@"custom-" stringByAppendingString:NSUUID.UUID.UUIDString.lowercaseString];
     [self updateRecord:@{@"id": identifier, @"x": @0.5, @"y": @0.5, @"width": @0.16,
-                         @"height": @0.12, @"key": @"Space", @"trigger": @"hold", @"swipe": @NO}];
+                         @"height": @0.12, @"key": @"Space", @"trigger": @"hold", @"swipe": @NO,
+                         @"opacity": @1.0}];
     [self selectIdentifier:identifier];
 }
 

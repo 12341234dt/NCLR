@@ -26,6 +26,7 @@ Last reviewed 2026-11-29
 - 历史 `horizon-wasm-std.wasm` 的完整编译器与 SDK 来源未核实，清单以 null 如实记录。1.99.1 成员已用固定 SDK 重建并核对完整字节。
 
 - touchpad 配置由 `ios/NCLRTouchpad.m` 与 `patches/touchpad-layout.patch` 共同维护。v1 的 `layouts` 包含 `world`、`inventory`、`pause`。按键中心使用视口比例，尺寸使用短边比例，`move` 是整组正方形。屏幕和焦点改变时释放自定义按键的触点状态。
+- touchpad 不透明度分两层：顶层 `opacity` 控制整页，按键的 `opacity` 控制单个控件；`patches/touchpad-opacity.patch` 在布局补丁和硬件模式补丁之后应用，游戏内按两层值相乘绘制，缺省值为 1.0。启动器预览对每张贴图和文字显式传入 alpha；`CGContext` 全局 alpha 不会影响这些图片绘制。
 - v1 自定义按钮用可选的 `keys` 数组保存组合键，`key` 保存首个键值兼容单键读取。组合修饰键与实体键盘状态分别持有，游戏动作合并读取。多个触点共享相同键值时，由最后一个触点释放该键。
 - 启动器通过 `HORIZON_IOS_TOUCH_CONTROLLER` 把当前选择交给引擎。首次启动迁移旧实验开关的选择及移动、交互选项，现有 keypad 布局保留原 JSON。陀螺仪和鼠标偏好迁移至 `NSUserDefaults`。
 - 基础 iOS 补丁之上依次应用 Mod 触控、基岩版手势和 touchpad 布局。准备脚本反向移除这三层，再顺序恢复。补丁更新后使用新准备树核对源码。

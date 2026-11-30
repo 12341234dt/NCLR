@@ -5685,6 +5685,9 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 @property (nonatomic, strong) UISegmentedControl *controllerControl;
 @property (nonatomic, strong) UISegmentedControl *movementControl;
 @property (nonatomic, strong) UISegmentedControl *interactionControl;
+@property (nonatomic, strong) UISlider *touchpadOpacitySlider;
+@property (nonatomic, strong) UILabel *touchpadOpacityValue;
+@property (nonatomic, assign) CGFloat savedTouchpadOpacity;
 @property (nonatomic, strong) UIStackView *controllerOptions;
 @property (nonatomic, strong) UIStackView *modeOptions;
 @property (nonatomic, strong) UIStackView *touchWorkspace;
@@ -5692,6 +5695,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 @property (nonatomic, strong) UIView *previewSlot;
 @property (nonatomic, strong) NSLayoutConstraint *previewHeightLimit;
 @property (nonatomic, strong) UIView *layoutPreview;
+@property (nonatomic, strong) UIStackView *touchpadOpacityOptions;
 @end
 
 @implementation NCLRTouchPageController
@@ -5743,7 +5747,35 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     UIStackView *previewHeader = [[UIStackView alloc] initWithArrangedSubviews:@[previewTitle, edit]];
     previewHeader.alignment = UIStackViewAlignmentCenter;
     previewHeader.spacing = 12;
-    UIView *previewCard = [self touchCardWithContents:@[previewHeader, self.previewSlot]];
+    UILabel *opacityTitle = [self label:@"整体不透明度" size:14.0 weight:UIFontWeightSemibold
+                                 color:NCLRColor(0.94, 0.94, 0.94, 1.0)];
+    opacityTitle.isAccessibilityElement = NO;
+    self.touchpadOpacitySlider = [[UISlider alloc] init];
+    self.touchpadOpacitySlider.minimumValue = 0.15f;
+    self.touchpadOpacitySlider.maximumValue = 1.0f;
+    self.touchpadOpacitySlider.accessibilityLabel = @"触控整体不透明度";
+    self.touchpadOpacitySlider.accessibilityIdentifier = @"nclr.touchpad.opacity";
+    self.touchpadOpacitySlider.minimumTrackTintColor = NCLRColor(0.95, 0.95, 0.95, 1.0);
+    [self.touchpadOpacitySlider addTarget:self action:@selector(touchpadOpacityChanged:)
+                         forControlEvents:UIControlEventValueChanged];
+    [self.touchpadOpacitySlider addTarget:self action:@selector(commitTouchpadOpacity:)
+                         forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+    [self.touchpadOpacitySlider.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    self.touchpadOpacityValue = [self label:@"100%" size:11.0 weight:UIFontWeightSemibold
+                                      color:NCLRColor(0.95, 0.95, 0.95, 1.0)];
+    self.touchpadOpacityValue.textAlignment = NSTextAlignmentRight;
+    [self.touchpadOpacityValue.widthAnchor constraintEqualToConstant:48.0].active = YES;
+    UIStackView *opacityRow = [[UIStackView alloc] initWithArrangedSubviews:@[
+        self.touchpadOpacitySlider, self.touchpadOpacityValue
+    ]];
+    opacityRow.axis = UILayoutConstraintAxisHorizontal;
+    opacityRow.spacing = 10.0;
+    opacityRow.alignment = UIStackViewAlignmentCenter;
+    UIStackView *opacityOptions = [[UIStackView alloc] initWithArrangedSubviews:@[opacityTitle, opacityRow]];
+    opacityOptions.axis = UILayoutConstraintAxisVertical;
+    opacityOptions.spacing = 4;
+    self.touchpadOpacityOptions = opacityOptions;
+    UIView *previewCard = [self touchCardWithContents:@[previewHeader, self.previewSlot, self.touchpadOpacityOptions]];
     self.touchWorkspace = [[UIStackView alloc] initWithArrangedSubviews:@[controllerCard, previewCard]];
     self.touchWorkspace.axis = UILayoutConstraintAxisVertical;
     self.touchWorkspace.spacing = 12;
@@ -5811,6 +5843,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 }
 
 - (void)loadController:(NSString *)name {
+    if (self.touchpad && ![self saveTouchpadOpacity:NO]) return;
     self.controllerName = name;
     BOOL isTouchpad = [name isEqualToString:@"touchpad"];
     if (isTouchpad) {
@@ -5828,14 +5861,57 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [self updatePreview];
 }
 
+- (void)syncTouchpadOpacity {
+    CGFloat opacity = self.touchpad ? self.touchpad.opacity : 1.0;
+    self.touchpadOpacitySlider.value = opacity;
+    self.touchpadOpacityValue.text = [NSString stringWithFormat:@"%.0f%%", opacity * 100.0];
+    self.touchpadOpacityOptions.hidden = self.touchpad == nil;
+}
+
+- (void)touchpadOpacityChanged:(UISlider *)sender {
+    if (!self.touchpad) return;
+    self.touchpad.opacity = sender.value;
+    self.touchpadOpacityValue.text = [NSString stringWithFormat:@"%.0f%%", self.touchpad.opacity * 100.0];
+    // The canvas observes NCLRTouchpadChanged; redraw at once instead of
+    // waiting for the view to be rebuilt.
+    [self.layoutPreview setNeedsDisplay];
+}
+
+- (BOOL)saveTouchpadOpacity:(BOOL)showError {
+    if (!self.touchpad) return YES;
+    if (fabs(self.touchpad.opacity - self.savedTouchpadOpacity) < 0.0001) return YES;
+    NSError *error = nil;
+    if (![self.touchpad saveWithError:&error]) {
+        self.touchpad.opacity = self.savedTouchpadOpacity;
+        [self syncTouchpadOpacity];
+        [self.layoutPreview setNeedsDisplay];
+        if (showError) [self showTouchError:error];
+        return NO;
+    }
+    self.savedTouchpadOpacity = self.touchpad.opacity;
+    return YES;
+}
+
+- (void)commitTouchpadOpacity:(UISlider *)sender {
+    [self saveTouchpadOpacity:YES];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self saveTouchpadOpacity:NO];
+}
+
 - (void)updatePreview {
     [self.layoutPreview removeFromSuperview];
     UIView *preview;
     if (self.touchpad) {
         self.movementControl.selectedSegmentIndex = [self.touchpad.movement isEqualToString:@"joystick"] ? 0 : 1;
         self.interactionControl.selectedSegmentIndex = [self.touchpad.interaction isEqualToString:@"crosshair"] ? 0 : 1;
+        self.savedTouchpadOpacity = self.touchpad.opacity;
+        [self syncTouchpadOpacity];
         preview = NCLRTouchpadPreview(self.touchpad);
     } else {
+        self.touchpadOpacityOptions.hidden = YES;
         preview = [[NCLRKeypadPreview alloc] init];
         preview.contentMode = UIViewContentModeRedraw;
         preview.backgroundColor = NCLRSunkenSurface();

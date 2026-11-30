@@ -6,6 +6,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, copy) NSString *movement;
 @property (nonatomic, copy) NSString *interaction;
+/// The whole touchpad's opacity, multiplied by each control's opacity.
+@property (nonatomic, assign) CGFloat opacity;
 
 - (instancetype)initWithDocumentsDirectory:(NSString *)documentsDirectory NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
