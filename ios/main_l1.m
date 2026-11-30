@@ -37,6 +37,7 @@ extern void horizon_ios_gamepad(unsigned int buttons, float lx, float ly,
 extern void horizon_ios_gamepad_connected(int connected);
 extern void horizon_ios_gamepad_style(int style);
 extern void horizon_ios_set_virtual_mouse(int active);
+extern void horizon_ios_touch(uint64_t touch_id, int phase, double x, double y);
 
 // The game owns the pointer (and draws its own cursor) for as long as the
 // engine runs; the launcher wants the system pointer back the moment it stops.
@@ -808,6 +809,8 @@ static int NCLRGamepadStyle = 0;
 /// becomes key again. iOS can leave the game window resigned with nothing
 /// taking its place after system UI or returning from the background, so a
 /// visible window is made key when no window holds the key.
+static UIView *NCLRFindGameView(UIView *root);
+static UIWindow *NCLRGameWindow(void);
 static void NCLREnsureGameViewInteractive(void);
 
 static void NCLRRestoreVisibleKeyWindow(void) {
@@ -944,6 +947,109 @@ static int NCLRGamepadStyleOf(GCController *pad) {
 - (CGFloat)pixelScaleForView:(UIView *)view;
 @end
 
+/// `UIGestureRecognizer.state` is readonly to clients but its setter is how a
+/// custom recognizer enters Began/Changed/Ended. Declare it so the compiler
+/// does not reject the assignment.
+@interface UIGestureRecognizer (NCLRTouchState)
+- (void)setState:(UIGestureRecognizerState)state;
+@end
+
+/// iOS 17 and 18 are the versions where winit's view can render without
+/// receiving touches; the window-level forwarder is only installed there so
+/// the otherwise-working iOS versions keep winit's own delivery.
+static BOOL NCLRNeedsTouchBridge(void) {
+    static NSInteger major;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        major = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+    });
+    return major == 17 || major == 18;
+}
+
+/// iOS 17/18 do not deliver touches to winit's view on some devices (the
+/// surface renders, but nothing responds). This recognizer lives on the game's
+/// window instead: it takes every finger, cancels the view's copy and injects
+/// a synthetic `WindowEvent::Touch` through `horizon_ios_touch`, the same event
+/// the engine's touch layer already understands. UIKit overlays such as the
+/// shell's IME text view are left alone.
+@interface NCLRTouchForwarder : UIGestureRecognizer <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) UIView *gameView;
+@property (nonatomic, assign) NSInteger activeCount;
+- (void)forwardTouches:(NSSet<UITouch *> *)touches phase:(NSInteger)phase;
+@end
+
+@implementation NCLRTouchForwarder
+- (void)forwardTouches:(NSSet<UITouch *> *)touches phase:(NSInteger)phase {
+    UIView *view = self.gameView;
+    if (!view) return;
+    UIScreen *screen = view.window.screen ?: UIScreen.mainScreen;
+    CGFloat scale = screen.scale > 0.0 ? screen.scale : 1.0;
+    for (UITouch *touch in touches) {
+        CGPoint point = [touch locationInView:view];
+        // Winit's real touches use the UITouch pointer as their id. The high
+        // bit keeps the synthetic ids apart from the cancellation events the
+        // canceled view still sends for the same pointers.
+        uint64_t touch_id = 0x8000000000000000ULL | (uint64_t)(uintptr_t)touch;
+        horizon_ios_touch(touch_id, phase, point.x * scale, point.y * scale);
+    }
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    [self forwardTouches:touches phase:0];
+    self.activeCount += (NSInteger)touches.count;
+    [self setState:self.state == UIGestureRecognizerStatePossible
+        ? UIGestureRecognizerStateBegan
+        : UIGestureRecognizerStateChanged];
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    [self forwardTouches:touches phase:1];
+    [self setState:UIGestureRecognizerStateChanged];
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    [self forwardTouches:touches phase:2];
+    self.activeCount -= (NSInteger)touches.count;
+    if (self.activeCount <= 0) {
+        self.activeCount = 0;
+        [self setState:UIGestureRecognizerStateEnded];
+    }
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    [self forwardTouches:touches phase:3];
+    self.activeCount -= (NSInteger)touches.count;
+    if (self.activeCount <= 0) {
+        self.activeCount = 0;
+        [self setState:UIGestureRecognizerStateCancelled];
+    }
+}
+
+- (void)reset {
+    self.activeCount = 0;
+    [super reset];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+       shouldReceiveTouch:(UITouch *)touch {
+    (void)gestureRecognizer;
+    if ([touch.view isKindOfClass:UITextView.class]) return NO;
+    if ([touch.view isKindOfClass:UITextField.class]) return NO;
+    return YES;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    (void)gestureRecognizer;
+    (void)other;
+    return YES;
+}
+@end
+
 @interface NCLRHardwareInput : NSObject
 @property (nonatomic, strong) GCKeyboard *keyboard;
 @property (nonatomic, strong) GCMouse *mouse;
@@ -980,6 +1086,10 @@ static int NCLRGamepadStyleOf(GCController *pad) {
 /// When the mouse last reported movement or a button: a `GCMouse` that has
 /// never done either is not evidence that a pointer is attached.
 @property (nonatomic, assign) NSTimeInterval lastMouseActivity;
+/// The iOS 17/18 window-level touch bridge, when it is installed.
+@property (nonatomic, strong) NCLRTouchForwarder *touchForwarder;
+@property (nonatomic, weak) UIWindow *touchForwarderWindow;
+@property (nonatomic, assign) BOOL touchBridgeLogged;
 /// A real mouse has reported at least once this session. `GCMouse.mice` can
 /// stay empty on iPhone, so after the first report `GCMouse.current` is
 /// trusted to keep the same mouse across pauses.
@@ -1000,6 +1110,8 @@ static int NCLRGamepadStyleOf(GCController *pad) {
 - (void)ensureHoverForView:(UIView *)view;
 - (void)installGamepadHandlersForPad:(GCController *)pad;
 - (void)clearGamepadHandlers;
+- (void)ensureTouchBridge;
+- (void)removeTouchBridge;
 - (void)bindTap:(GCControllerButtonInput *)button bit:(uint32_t)bit;
 - (void)noteMouseActivity;
 @end
@@ -1274,6 +1386,7 @@ static int NCLRGamepadStyleOf(GCController *pad) {
         [self.pointerHover.view removeGestureRecognizer:self.pointerHover];
         self.pointerHover = nil;
     }
+    [self removeTouchBridge];
     [NCLRVirtualMouse.shared stop];
     horizon_ios_set_hardware_input(0, 0);
     self.cursorReady = NO;
@@ -1297,9 +1410,52 @@ static int NCLRGamepadStyleOf(GCController *pad) {
     [self refreshDevices];
 }
 
+- (void)removeTouchBridge {
+    if (self.touchForwarder) {
+        [self.touchForwarder.view removeGestureRecognizer:self.touchForwarder];
+        self.touchForwarder = nil;
+    }
+    self.touchForwarderWindow = nil;
+}
+
+/// Puts the iOS 17/18 touch bridge on the game's window. Called from the
+/// device watchdog and the key-window notification, so a window created late
+/// or recreated after Quit Game gets it without a relaunch.
+- (void)ensureTouchBridge {
+    if (!NCLRNeedsTouchBridge()) return;
+    UIWindow *window = NCLRGameWindow();
+    UIView *game = NCLRFindGameView(window);
+    if (!window || !game) return;
+    window.userInteractionEnabled = YES;
+    if (self.touchForwarder && self.touchForwarderWindow == window &&
+        self.touchForwarder.view == window) {
+        self.touchForwarder.gameView = game;
+        return;
+    }
+    [self removeTouchBridge];
+    NCLRTouchForwarder *forwarder =
+        [[NCLRTouchForwarder alloc] initWithTarget:nil action:nil];
+    forwarder.gameView = game;
+    forwarder.cancelsTouchesInView = YES;
+    forwarder.delaysTouchesBegan = NO;
+    forwarder.delegate = forwarder;
+    [window addGestureRecognizer:forwarder];
+    self.touchForwarder = forwarder;
+    self.touchForwarderWindow = window;
+    if (!self.touchBridgeLogged) {
+        self.touchBridgeLogged = YES;
+        NCLRLog(@"touch bridge: iOS %ld window=%@ view=%@",
+                (long)NSProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                NSStringFromClass(window.class), NSStringFromClass(game.class));
+    }
+}
+
 - (void)refreshDevices {
     NCLRRestoreVisibleKeyWindow();
     NCLREnsureGameViewInteractive();
+    // iOS 17/18: the window's own touch forwarder is the path that actually
+    // reaches the game when winit's view does not.
+    [self ensureTouchBridge];
     // Another path to the pad: the device watchdog runs even when the pad's
     // own timer is delayed by a long frame or a screen transition.
     [NCLRVirtualMouse.shared attach];
@@ -1483,7 +1639,8 @@ static void NCLRHideGameWindows(void) {
 - (void)windowBecameKey:(NSNotification *)note {
     (void)note;
     // The game window is up: this is the earliest safe point to put the
-    // virtual-mouse pad on its winit view.
+    // virtual-mouse pad on its winit view and the touch bridge on the window.
+    [self ensureTouchBridge];
     [NCLRVirtualMouse.shared attach];
     if (self.lockDesired) {
         [self requestPointerLock];

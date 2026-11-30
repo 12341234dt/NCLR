@@ -3347,6 +3347,21 @@ index 6a86a75..84f6a95 100644
              && self.keyboard_mouse
              && (!self.options.offscreen || self.split_window)
              && self.screen == Screen::Playing
+diff --git a/crates/horizon-client/src/music.rs b/crates/horizon-client/src/music.rs
+index c3b7ae3..b70c482 100644
+--- a/crates/horizon-client/src/music.rs
++++ b/crates/horizon-client/src/music.rs
+@@ -407,7 +407,9 @@ impl MusicManager {
+             random: LegacyRandom::new(seed),
+             current: None,
+             current_gain: 1.0,
+-            next_song_delay: 100,
++            // The launcher's loading screen hands over to the title screen;
++            // vanilla's 100-tick (5 s) first delay leaves that screen silent.
++            next_song_delay: if cfg!(target_os = "ios") { 0 } else { 100 },
+             toast_shown: false,
+             off: Vec::new(),
+             forced: false,
 diff --git a/crates/horizon-hdr/Cargo.toml b/crates/horizon-hdr/Cargo.toml
 index bd16669..9d5ba23 100644
 --- a/crates/horizon-hdr/Cargo.toml

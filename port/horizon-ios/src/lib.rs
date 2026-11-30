@@ -168,6 +168,17 @@ pub extern "C" fn horizon_ios_set_virtual_mouse(active: i32) {
     let _ = active;
 }
 
+/// A touch from the shell's window-level forwarder: id, phase (0 started,
+/// 1 moved, 2 ended, 3 cancelled) and physical pixels. Used when iOS 17/18
+/// does not deliver touches to winit's view itself.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_touch(id: u64, phase: i32, x: f64, y: f64) {
+    #[cfg(target_os = "ios")]
+    winit::platform::ios::send_touch(id, phase.clamp(0, 3) as u8, x, y);
+    #[cfg(not(target_os = "ios"))]
+    let _ = (id, phase, x, y);
+}
+
 /// Returns a NUL-terminated UTF-8 diagnostics string owned by this library.
 ///
 /// The pointer stays valid for the lifetime of the process.
