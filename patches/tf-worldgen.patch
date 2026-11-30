@@ -30,6 +30,71 @@ index c8bcbfc..889ce15 100644
          let d = self.ui.dispatcher.0.clone();
          let parse = d.parse(command, &self.ui.registries);
          let result = match parse.executable() {
+diff --git a/crates/horizon-client/src/game/interface/bossbars.rs b/crates/horizon-client/src/game/interface/bossbars.rs
+index 746bb54..7ba9fc7 100644
+--- a/crates/horizon-client/src/game/interface/bossbars.rs
++++ b/crates/horizon-client/src/game/interface/bossbars.rs
+@@ -670,6 +670,60 @@ impl Game<'_> {
+                 });
+             }
+         }
++        // NclRf private train: content entities the Twilight Forest port marks
++        // as bosses get a real boss bar, like the wither's: the mob's own
++        // health, its translation key, and a colour per landmark boss. A
++        // content entity type cannot ask for one through the mod API, so the
++        // private overlay keeps the table; the content side owns the names
++        // (`entity.twilightforest.*` translations).
++        if viewer.here {
++            const CONTENT_BOSSES: &[(&str, i32)] = &[
++                ("twilightforest:lich", 5),
++                ("twilightforest:naga", 3),
++                ("twilightforest:hydra", 2),
++                ("twilightforest:ur_ghast", 6),
++                ("twilightforest:snow_queen", 1),
++                ("twilightforest:minoshroom", 2),
++                ("twilightforest:alpha_yeti", 1),
++                ("twilightforest:armored_giant", 6),
++                ("twilightforest:giant_miner", 6),
++                ("twilightforest:king_spider", 2),
++                ("twilightforest:knight_phantom", 1),
++                ("twilightforest:carminite_golem", 2),
++            ];
++            let range = f64::from(10.min(viewer.view_chunks.max(0)) * 16);
++            for m in self.mobs.iter().filter(|m| m.alive() && !m.removed) {
++                let Some(&(_, color)) = CONTENT_BOSSES.iter().find(|(id, _)| *id == m.kind.id) else {
++                    continue;
++                };
++                let (dx, dz) = (m.position.x - viewer.at[0], m.position.z - viewer.at[2]);
++                if dx * dx + dz * dz > range * range {
++                    continue;
++                }
++                let progress = (m.health / m.attrs.max_health).clamp(0.0, 1.0);
++                let name = if let Some(text) = &m.custom_name_text {
++                    json_to_tag(&text.component())
++                } else if let Some(name) = &m.custom_name {
++                    Tag::String(name.as_str().into())
++                } else {
++                    // Content entity translation keys use a dot where the id
++                    // uses its namespace colon (`entity.twilightforest.lich`).
++                    let key = format!("entity.{}", m.kind.id.replacen(':', ".", 1));
++                    translate_tag(&key)
++                };
++                out.push(Offer {
++                    id: super::lan::entity_uuid(m.id),
++                    name,
++                    progress,
++                    color,
++                    overlay: 0,
++                    darken: false,
++                    music: false,
++                    fog: false,
++                    scope: Scope::Level(self.dim),
++                });
++            }
++        }
+         if viewer.here {
+             for (id, name, progress) in self.raid_bars_at(viewer.uuid) {
+                 out.push(Offer {
 diff --git a/crates/horizon-client/src/game/runtime/resource_load.rs b/crates/horizon-client/src/game/runtime/resource_load.rs
 index f644b7b..c1fb471 100644
 --- a/crates/horizon-client/src/game/runtime/resource_load.rs
