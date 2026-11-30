@@ -106,9 +106,9 @@ private struct NCLRSidebarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let items = [
-        (title: "主页", symbol: "house.fill"),
+        (title: "游戏", symbol: "cube.fill"),
         (title: "版本", symbol: "square.stack.3d.up.fill"),
-        (title: "模组", symbol: "puzzlepiece.extension.fill"),
+        (title: "模组", symbol: "shippingbox.fill"),
         (title: "光影", symbol: "sun.max.fill"),
         (title: "资源包", symbol: "square.grid.2x2.fill"),
         (title: "触控", symbol: "pointer.arrow.ipad"),
