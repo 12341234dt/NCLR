@@ -798,10 +798,6 @@ static CGFloat NCLRMouseSensitivity = 1.5;
 /// Touch settings' "drag" mode, mirrored here for the hardware input class
 /// before `NCLRKeymap` is declared.
 static BOOL NCLRVirtualMouseMode = NO;
-/// The touch editor's left-handed mode, mirrored for the virtual-mouse pad
-/// (its L/R buttons move to the other side), for the same declaration-order
-/// reason.
-static BOOL NCLRVirtualMouseLeftHanded = NO;
 /// The controller family the shell detected (0 unknown, 1 Xbox, 2 PlayStation,
 /// 3 Nintendo): the engine's glyphs and a Nintendo pad's letter decoding read
 /// it through `horizon_ios_gamepad_style`.
@@ -929,32 +925,19 @@ static int NCLRGamepadStyleOf(GCController *pad) {
 }
 
 @interface NCLRVirtualMouse : NSObject <UIGestureRecognizerDelegate>
-@property (nonatomic, strong) UIView *overlay;
 @property (nonatomic, strong) NSTimer *attachTimer;
-@property (nonatomic, strong) UIButton *left;
-@property (nonatomic, strong) UIButton *right;
-@property (nonatomic, assign) CGPoint cursor;
-@property (nonatomic, assign) CGSize bounds;
-@property (nonatomic, assign) BOOL leftDown;
-@property (nonatomic, assign) BOOL rightDown;
-@property (nonatomic, strong) UIImpactFeedbackGenerator *feedback;
+/// The winit view the drag recognizer is installed on. Weak: the window owns it.
+@property (nonatomic, weak) UIView *hostView;
+@property (nonatomic, strong) UIPanGestureRecognizer *pan;
 + (instancetype)shared;
 - (void)start;
 - (void)stop;
-/// Attaches (or re-lays out) the pad to the current winit view. Called by the
-/// half-second timer, but also by the window/key and device watchdogs so the
-/// pad does not depend on one timer alone.
+/// Attaches (or re-attaches) the drag recognizer to the current winit view.
 - (void)attach;
 /// Applies a changed touch setting while the game is already running.
 - (void)refresh;
-- (void)releaseButtons;
-- (void)clampCursor;
-- (void)layoutButtons;
 - (UIView *)gameView;
-/// The game view's pixels-per-point. A plain overlay view that does not draw
-/// itself keeps `contentScaleFactor` at 1 even on a 3x screen, so the scale
-/// must come from its host, the winit view, or the window's screen.
-- (CGFloat)pixelScale;
+- (CGFloat)pixelScaleForView:(UIView *)view;
 @end
 
 @interface NCLRHardwareInput : NSObject
@@ -1348,13 +1331,12 @@ static int NCLRGamepadStyleOf(GCController *pad) {
     // Touch must survive a hardware keyboard *and* a mouse. An iPad with a
     // Smart/Magic Keyboard or a trackpad reports a GCMouse, and the old rule
     // ("a mouse removes the touch UI") then ignored every finger: that is the
-    // iOS 17/18 "the game starts, the screen does nothing" report. A
-    // controller still owns its own UI, and the virtual-mouse mode is the
-    // player asking for a mouse, so those two do take the touch layer away.
+    // iOS 17/18 "the game starts, the screen does nothing" report. The
+    // virtual-mouse setting is a drag recognizer, not a pointer device, so it
+    // leaves the game's on-screen mapping visible as well. Only a controller
+    // owns its own UI and takes the touch layer away.
     BOOL controller = self.controller != nil;
-    BOOL pointer = NCLRVirtualMouseMode || controller;
-    BOOL mouseFlag = hasMouse || NCLRVirtualMouseMode;
-    horizon_ios_set_hardware_input(pointer ? 1 : 0, mouseFlag ? 1 : 0);
+    horizon_ios_set_hardware_input(controller ? 1 : 0, hasMouse ? 1 : 0);
     (void)hasKeyboard;
     [self refreshPointerLock];
     [self syncSystemPointerHidden];
@@ -1965,11 +1947,6 @@ static void NCLRNotePointerAtPixel(CGPoint pixel) {
     [NCLRHardwareInput.shared notePointerAtPixel:pixel];
 }
 
-// Drag mode ("virtual mouse"): a full-screen transparent pad moves the game's
-// own cursor with one finger, and two round buttons send left/right clicks at
-// that cursor. It only exists while the game runs and the touch setting is on;
-// the engine treats it as a hardware mouse, so no touch controls are drawn and
-// its own cursor is the one the picture shows.
 /// Writes the virtual-mouse state to both places a device can hand over: the
 /// startup breadcrumbs (NCLRLog) and the engine's stderr, which is redirected
 /// to Documents/engine.log while the game runs.
@@ -1985,6 +1962,13 @@ static void NCLRVirtualMouseLog(NSString *format, ...) {
 
 @implementation NCLRVirtualMouse
 
+// Drag mode ("virtual mouse"): a one-finger drag moves the game's cursor the
+// same way a mouse would, while the game's normal on-screen mapping stays on
+// screen and keeps every touch. It is deliberately not a full-screen overlay:
+// an overlay would swallow the joystick and buttons, and the earlier L/R
+// buttons were not wanted. The recognizer is attached to winit's view with
+// `cancelsTouchesInView = NO`, so the built-in touch controls (including the
+// drag-to-look area) receive exactly the same finger.
 + (instancetype)shared {
     static NCLRVirtualMouse *mouse;
     static dispatch_once_t once;
@@ -1999,10 +1983,6 @@ static void NCLRVirtualMouseLog(NSString *format, ...) {
     }
     NCLRVirtualMouseLog(@"start");
     if (self.attachTimer) return;
-    self.leftDown = NO;
-    self.rightDown = NO;
-    self.feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
-    [self.feedback prepare];
     self.attachTimer = [NSTimer timerWithTimeInterval:0.5
                                                target:self
                                              selector:@selector(attach)
@@ -2010,9 +1990,6 @@ static void NCLRVirtualMouseLog(NSString *format, ...) {
                                               repeats:YES];
     [NSRunLoop.mainRunLoop addTimer:self.attachTimer forMode:NSRunLoopCommonModes];
     [self attach];
-    // The game window is created a moment after start(). A dispatch block is
-    // an independent path to the same attach, so a delayed main-run-loop timer
-    // cannot leave the player without either the pad or the touch controls.
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -2031,25 +2008,19 @@ static void NCLRVirtualMouseLog(NSString *format, ...) {
 - (void)stop {
     [self.attachTimer invalidate];
     self.attachTimer = nil;
-    [self releaseButtons];
-    [self.overlay removeFromSuperview];
-    self.overlay = nil;
-    self.left = nil;
-    self.right = nil;
-    self.cursor = CGPointZero;
-    self.bounds = CGSizeZero;
+    if (self.pan) {
+        [self.pan.view removeGestureRecognizer:self.pan];
+        self.pan = nil;
+    }
+    self.hostView = nil;
 }
 
-/// The winit view of the game, in whichever window UIKit has put it. The
-/// launcher's own window is never a host: attaching there was why an early
-/// build's drag did nothing after the game took the screen.
+/// The winit view of the game, in whichever visible window UIKit has put it.
+/// A previous run's game window stays in the scene after Quit Game but hidden;
+/// installing the recognizer there would leave the live game without it.
 - (UIView *)gameView {
     UIView *game = NCLRFindGameView(NCLRGameWindow());
     if (game) return game;
-    // A previous run's game window stays in the scene after Quit Game, only
-    // hidden. Attaching the pad there left it invisible and swallowed the
-    // touches while the live game got nothing, so only visible windows count;
-    // the key one wins when there are several.
     UIView *fallback = nil;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
@@ -2072,159 +2043,42 @@ static void NCLRVirtualMouseLog(NSString *format, ...) {
     UIView *game = [self gameView];
     static NSInteger misses;
     if (!game) {
-        // The timer runs every half second from launch until winit makes its
-        // window; keep one line every 5 s in engine.log as evidence without
-        // flooding it.
         if (misses++ % 10 == 0) {
             NCLRVirtualMouseLog(@"no game view yet (#%ld)", (long)misses);
         }
         return;
     }
     misses = 0;
-    CGRect frame = game.bounds;
-    if (frame.size.width < 1.0 || frame.size.height < 1.0) {
-        static BOOL loggedEmpty;
-        if (!loggedEmpty) {
-            loggedEmpty = YES;
-            NCLRVirtualMouseLog(@"game view has no size yet: %@",
-                                NSStringFromClass(game.class));
-        }
-        return;
-    }
-    if (self.overlay.superview == game) {
-        // Rotation, Stage Manager or the keyboard can resize the game view.
-        // The old code kept the first bounds, so the cursor's Y was computed
-        // against a stale height after a rotation and every click landed off
-        // target. Keep the cursor in the same relative place and re-lay out.
-        if (!CGSizeEqualToSize(self.bounds, frame.size)) {
-            CGSize old = self.bounds;
-            self.bounds = frame.size;
-            if (old.width > 1.0 && old.height > 1.0) {
-                self.cursor = CGPointMake(self.cursor.x * frame.size.width / old.width,
-                                          self.cursor.y * frame.size.height / old.height);
-            } else {
-                self.cursor = CGPointMake(frame.size.width * 0.5, frame.size.height * 0.5);
-            }
-            [self clampCursor];
-            self.overlay.frame = CGRectMake(0.0, 0.0, frame.size.width, frame.size.height);
-            [self layoutButtons];
-            [self flushDeltaX:0.0 deltaY:0.0];
-        } else {
-            [self layoutButtons];
-        }
-        return;
-    }
-    if (self.overlay.superview) [self.overlay removeFromSuperview];
-    self.bounds = frame.size;
-    self.cursor = CGPointMake(frame.size.width * 0.5, frame.size.height * 0.5);
-    UIView *overlay = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0,
-                                                               frame.size.width, frame.size.height)];
-    overlay.backgroundColor = UIColor.clearColor;
-    overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    overlay.multipleTouchEnabled = YES;
-    // One finger drags the game's cursor; two scroll a menu. The buttons are
-    // subviews, and the delegate below keeps both gestures off them.
-    UIPanGestureRecognizer *pan =
-        [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panned:)];
-    pan.maximumNumberOfTouches = 1;
-    pan.delegate = self;
-    [overlay addGestureRecognizer:pan];
-    UIPanGestureRecognizer *scroll =
-        [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(scrolled:)];
-    scroll.minimumNumberOfTouches = 2;
-    scroll.maximumNumberOfTouches = 2;
-    scroll.delegate = self;
-    [overlay addGestureRecognizer:scroll];
-    // A tap is a left click at the cursor: menus need it, and it lets the
-    // player use the mode without finding the L button every time.
-    UITapGestureRecognizer *tap =
-        [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)];
-    tap.delegate = self;
-    [overlay addGestureRecognizer:tap];
-    self.left = [self button:@"L" tag:0];
-    self.right = [self button:@"R" tag:1];
-    [overlay addSubview:self.left];
-    [overlay addSubview:self.right];
-    self.overlay = overlay;
-    [game addSubview:overlay];
-    [self layoutButtons];
-    NCLRVirtualMouseLog(@"attached host=%@ bounds=%.0fx%.0f hostScale=%.2f overlayScale=%.2f screenScale=%.2f pixelScale=%.2f",
-                        NSStringFromClass(game.class), frame.size.width, frame.size.height,
-                        game.contentScaleFactor, overlay.contentScaleFactor,
-                        (game.window.screen ?: UIScreen.mainScreen).scale, [self pixelScale]);
-    [self flushDeltaX:0.0 deltaY:0.0];
+    if (self.hostView == game && self.pan && self.pan.view == game) return;
+    if (self.pan.view) [self.pan.view removeGestureRecognizer:self.pan];
+    self.pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panned:)];
+    self.pan.maximumNumberOfTouches = 1;
+    // The game's own touch layer must still see every finger: this is what
+    // keeps the joystick, buttons and drag-to-look working beside the cursor.
+    self.pan.cancelsTouchesInView = NO;
+    self.pan.delegate = self;
+    [game addGestureRecognizer:self.pan];
+    self.hostView = game;
+    NCLRVirtualMouseLog(@"attached host=%@ bounds=%.0fx%.0f hostScale=%.2f screenScale=%.2f pixelScale=%.2f",
+                        NSStringFromClass(game.class), game.bounds.size.width,
+                        game.bounds.size.height, game.contentScaleFactor,
+                        (game.window.screen ?: UIScreen.mainScreen).scale,
+                        [self pixelScaleForView:game]);
 }
 
-/// Pixels per point in the game view's coordinate space. The overlay itself
-/// does not draw, so UIKit may leave its `contentScaleFactor` at 1 even on a
-/// 3x screen; using that made the cursor's absolute position and the turn
-/// deltas a third of what they should be, which is why dragging barely moved
-/// the pointer and clicks missed.
-- (CGFloat)pixelScale {
-    // The surface is configured in physical pixels (the engine logged
-    // 2622x1206 for an 874x402-point view), so the screen's scale is the
-    // authority. A winit view that does not draw itself may report 1 here
-    // even on a 3x phone; the host's value is only a fallback.
-    UIScreen *screen = self.overlay.window.screen ?: UIScreen.mainScreen;
+/// Pixels per point in the game view's coordinate space. The surface is in
+/// physical pixels (the engine logged 2622x1206 for an 874x402-point view), so
+/// the screen scale is the authority; a winit view may report 1 even on a 3x
+/// phone.
+- (CGFloat)pixelScaleForView:(UIView *)view {
+    UIScreen *screen = view.window.screen ?: UIScreen.mainScreen;
     if (screen.scale > 0.0) return screen.scale;
-    CGFloat host = self.overlay.superview.contentScaleFactor;
+    CGFloat host = view.contentScaleFactor;
     return host > 0.0 ? host : 1.0;
 }
 
-- (UIButton *)button:(NSString *)title tag:(NSInteger)tag {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
-    [button setTitle:title forState:UIControlStateNormal];
-    [button setTitleColor:NCLRColor(0.95, 0.95, 0.95, 1.0) forState:UIControlStateNormal];
-    button.titleLabel.font = [UIFont monospacedSystemFontOfSize:18.0 weight:UIFontWeightBold];
-    button.backgroundColor = NCLRColor(0.10, 0.10, 0.10, 0.55);
-    button.layer.borderWidth = 1.5;
-    button.layer.borderColor = NCLRColor(1.0, 1.0, 1.0, 0.45).CGColor;
-    button.tag = tag;
-    button.accessibilityLabel = tag == 0 ? @"虚拟鼠标左键" : @"虚拟鼠标右键";
-    [button addTarget:self action:@selector(press:) forControlEvents:UIControlEventTouchDown];
-    [button addTarget:self action:@selector(release:)
-     forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside |
-                      UIControlEventTouchCancel];
-    return button;
-}
-
-/// Puts the two click buttons at the bottom corner the touch settings chose.
-/// Sizes and insets follow the screen, so the same layout works on an iPhone
-/// and an iPad and leaves the home indicator free.
-- (void)layoutButtons {
-    if (!self.overlay) return;
-    UIEdgeInsets safe = self.overlay.safeAreaInsets;
-    CGFloat size = MAX(56.0, MIN(84.0, MIN(self.bounds.width, self.bounds.height) * 0.085));
-    CGFloat gap = 12.0;
-    CGFloat bottom = MAX(safe.bottom, 10.0) + 12.0;
-    CGFloat y = self.bounds.height - bottom - size;
-    CGFloat x;
-    if (NCLRVirtualMouseLeftHanded) {
-        x = MAX(safe.left, 10.0) + 12.0;
-    } else {
-        x = self.bounds.width - MAX(safe.right, 10.0) - 12.0 - size * 2.0 - gap;
-    }
-    self.left.frame = CGRectMake(x, y, size, size);
-    self.right.frame = CGRectMake(x + size + gap, y, size, size);
-    self.left.layer.cornerRadius = size * 0.5;
-    self.right.layer.cornerRadius = size * 0.5;
-}
-
-- (void)clampCursor {
-    self.cursor = CGPointMake(MAX(0.0, MIN(self.bounds.width, self.cursor.x)),
-                              MAX(0.0, MIN(self.bounds.height, self.cursor.y)));
-}
-
-/// Whether a gesture may start: never on one of the click buttons, or a press
-/// meant for L/R would turn into a drag and cancel its own release.
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
-       shouldReceiveTouch:(UITouch *)touch {
-    (void)gestureRecognizer;
-    return ![touch.view isKindOfClass:UIButton.class];
-}
-
-/// The winit view may install its own recognizers (pinch, rotation, its pan
-/// API); the pad's drag must not lose the arbitration to one of them.
+/// The touch controls install their own recognizers; this one only watches the
+/// same touches and must never win the arbitration.
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
     shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
     (void)gestureRecognizer;
@@ -2233,105 +2087,23 @@ static void NCLRVirtualMouseLog(NSString *format, ...) {
 }
 
 - (void)panned:(UIPanGestureRecognizer *)pan {
-    UIView *view = pan.view;
-    CGPoint translation = [pan translationInView:view];
-    [pan setTranslation:CGPointZero inView:view];
-    CGFloat scale = [self pixelScale];
+    UIView *view = self.hostView ?: pan.view;
+    if (!view) return;
+    CGSize size = view.bounds.size;
+    if (size.width < 1.0 || size.height < 1.0) return;
+    CGPoint point = [pan locationInView:view];
+    CGFloat scale = [self pixelScaleForView:view];
     static BOOL loggedPan;
     if (!loggedPan) {
         loggedPan = YES;
-        NCLRVirtualMouseLog(@"pan began pixelScale=%.2f translation=%.1f,%.1f",
-                            scale, translation.x, translation.y);
+        NCLRVirtualMouseLog(@"pan began pixelScale=%.2f point=%.1f,%.1f bounds=%.0fx%.0f",
+                            scale, point.x, point.y, size.width, size.height);
     }
-    // The cursor follows the finger one point per point (so it stays under
-    // it); the view the drag turns follows the mouse sensitivity setting.
-    self.cursor = CGPointMake(self.cursor.x + translation.x, self.cursor.y + translation.y);
-    [self clampCursor];
-    CGFloat sensitivity = NCLRMouseSensitivity;
-    [self flushDeltaX:translation.x * scale * sensitivity
-               deltaY:translation.y * scale * sensitivity];
-}
-
-- (void)scrolled:(UIPanGestureRecognizer *)pan {
-    UIView *view = pan.view;
-    CGPoint translation = [pan translationInView:view];
-    [pan setTranslation:CGPointZero inView:view];
-    if (translation.y == 0.0 && translation.x == 0.0) return;
-    // About one wheel line per 18 points of travel; the wheel itself works in
-    // whole lines after the engine's own sensitivity.
-    CGFloat horizontal = translation.x / 18.0;
-    CGFloat vertical = -translation.y / 18.0;
-    [self flushDeltaX:0.0 deltaY:0.0];
-    horizon_ios_hardware_mouse_scroll(horizontal, vertical);
-}
-
-- (void)tapped:(UITapGestureRecognizer *)tap {
-    if (tap.state != UIGestureRecognizerStateEnded || !self.overlay) return;
-    CGPoint point = [tap locationInView:self.overlay];
-    self.cursor = point;
-    [self clampCursor];
-    [self flushDeltaX:0.0 deltaY:0.0];
-    horizon_ios_hardware_mouse_button(0, 1);
-    horizon_ios_hardware_mouse_button(0, 0);
-    [self.feedback impactOccurred];
-    static BOOL loggedTap;
-    if (!loggedTap) {
-        loggedTap = YES;
-        NCLRVirtualMouseLog(@"tap at %.0f,%.0f", point.x, point.y);
-    }
-}
-
-- (void)flushDeltaX:(CGFloat)dx deltaY:(CGFloat)dy {
-    UIView *view = self.overlay;
-    if (!view || self.bounds.height <= 0.0) return;
-    CGFloat scale = [self pixelScale];
-    // The engine's cursor position counts physical pixels with Y from the
-    // bottom of the surface, which is the space `notePointerAtPixel` sends.
-    CGPoint pixel = CGPointMake(self.cursor.x * scale, (self.bounds.height - self.cursor.y) * scale);
-    horizon_ios_hardware_mouse_motion(dx, -dy, pixel.x, pixel.y);
-}
-
-- (void)press:(UIButton *)sender {
-    BOOL left = sender.tag == 0;
-    if (left ? self.leftDown : self.rightDown) return;
-    [self flushDeltaX:0.0 deltaY:0.0];
-    if (left) {
-        self.leftDown = YES;
-    } else {
-        self.rightDown = YES;
-    }
-    horizon_ios_hardware_mouse_button(left ? 0 : 1, 1);
-    [self.feedback impactOccurred];
-    static BOOL loggedPress;
-    if (!loggedPress) {
-        loggedPress = YES;
-        NCLRVirtualMouseLog(@"first button press %@ at %.0f,%.0f",
-                            left ? @"L" : @"R", self.cursor.x, self.cursor.y);
-    }
-}
-
-- (void)release:(UIButton *)sender {
-    BOOL left = sender.tag == 0;
-    if (left ? !self.leftDown : !self.rightDown) return;
-    if (left) {
-        self.leftDown = NO;
-    } else {
-        self.rightDown = NO;
-    }
-    horizon_ios_hardware_mouse_button(left ? 0 : 1, 0);
-}
-
-/// Lets go of both buttons (Quit Game, a mode change): a held release would
-/// otherwise stay down on the next run.
-- (void)releaseButtons {
-    if (self.leftDown) {
-        self.leftDown = NO;
-        horizon_ios_hardware_mouse_button(0, 0);
-    }
-    if (self.rightDown) {
-        self.rightDown = NO;
-        horizon_ios_hardware_mouse_button(1, 0);
-    }
+    // Only the cursor position goes to the engine. The game's own touch layer
+    // turns the view from the same drag; sending a second motion delta here
+    // would turn it twice, faster than any setting can correct.
+    CGPoint pixel = CGPointMake(point.x * scale, (size.height - point.y) * scale);
+    horizon_ios_hardware_mouse_motion(0.0, 0.0, pixel.x, pixel.y);
 }
 @end
 
@@ -2570,7 +2342,6 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
     NCLRVirtualMouseMode = self.virtualMouse;
     NSNumber *left = json[@"leftHanded"];
     if ([left isKindOfClass:[NSNumber class]]) self.leftHanded = left.boolValue;
-    NCLRVirtualMouseLeftHanded = self.leftHanded;
     NSNumber *joystickSprint = json[@"joystickSprint"];
     if ([joystickSprint isKindOfClass:[NSNumber class]]) self.joystickSprint = joystickSprint.boolValue;
     NSNumber *gyroEnabled = json[@"gyroEnabled"];
@@ -6997,8 +6768,6 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 
 - (void)leftHandedChanged:(UISwitch *)sender {
     NCLRKeymap.shared.leftHanded = sender.on;
-    NCLRVirtualMouseLeftHanded = sender.on;
-    [NCLRVirtualMouse.shared layoutButtons];
 }
 
 - (void)joystickSprintChanged:(UISwitch *)sender {
@@ -7234,7 +7003,6 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     NCLRKeymap.shared.virtualMouse = self.virtualMouseSwitch.on;
     NCLRVirtualMouseMode = self.virtualMouseSwitch.on;
     NCLRKeymap.shared.leftHanded = self.leftHandedSwitch.on;
-    NCLRVirtualMouseLeftHanded = self.leftHandedSwitch.on;
     NCLRKeymap.shared.joystickSprint = self.joystickSprintSwitch.on;
     NCLRKeymap.shared.sensitivity = self.sensitivitySlider.value;
     NCLRKeymap.shared.joystickDeadzone = self.deadzoneSlider.value;
