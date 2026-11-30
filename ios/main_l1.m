@@ -941,12 +941,20 @@ static int NCLRGamepadStyleOf(GCController *pad) {
 + (instancetype)shared;
 - (void)start;
 - (void)stop;
+/// Attaches (or re-lays out) the pad to the current winit view. Called by the
+/// half-second timer, but also by the window/key and device watchdogs so the
+/// pad does not depend on one timer alone.
+- (void)attach;
 /// Applies a changed touch setting while the game is already running.
 - (void)refresh;
 - (void)releaseButtons;
 - (void)clampCursor;
 - (void)layoutButtons;
 - (UIView *)gameView;
+/// The game view's pixels-per-point. A plain overlay view that does not draw
+/// itself keeps `contentScaleFactor` at 1 even on a 3x screen, so the scale
+/// must come from its host, the winit view, or the window's screen.
+- (CGFloat)pixelScale;
 @end
 
 @interface NCLRHardwareInput : NSObject
@@ -1303,6 +1311,9 @@ static int NCLRGamepadStyleOf(GCController *pad) {
 - (void)refreshDevices {
     NCLRRestoreVisibleKeyWindow();
     NCLREnsureGameViewInteractive();
+    // Another path to the pad: the device watchdog runs even when the pad's
+    // own timer is delayed by a long frame or a screen transition.
+    [NCLRVirtualMouse.shared attach];
     GCKeyboard *keyboard = GCKeyboard.coalescedKeyboard;
     // `GCMouse.current` can name a mouse the system has no real reports for
     // (iOS 17/18 on iPhone reports one in some configurations). A mouse only
@@ -1483,6 +1494,9 @@ static void NCLRHideGameWindows(void) {
 
 - (void)windowBecameKey:(NSNotification *)note {
     (void)note;
+    // The game window is up: this is the earliest safe point to put the
+    // virtual-mouse pad on its winit view.
+    [NCLRVirtualMouse.shared attach];
     if (self.lockDesired) {
         [self requestPointerLock];
     }
@@ -1956,6 +1970,19 @@ static void NCLRNotePointerAtPixel(CGPoint pixel) {
 // that cursor. It only exists while the game runs and the touch setting is on;
 // the engine treats it as a hardware mouse, so no touch controls are drawn and
 // its own cursor is the one the picture shows.
+/// Writes the virtual-mouse state to both places a device can hand over: the
+/// startup breadcrumbs (NCLRLog) and the engine's stderr, which is redirected
+/// to Documents/engine.log while the game runs.
+static void NCLRVirtualMouseLog(NSString *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:arguments];
+    va_end(arguments);
+    NCLRLog(@"virtual mouse: %@", message);
+    fprintf(stderr, "NCLR virtual mouse: %s\n", message.UTF8String);
+    fflush(stderr);
+}
+
 @implementation NCLRVirtualMouse
 
 + (instancetype)shared {
@@ -1970,6 +1997,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel) {
         [self stop];
         return;
     }
+    NCLRVirtualMouseLog(@"start");
     if (self.attachTimer) return;
     self.leftDown = NO;
     self.rightDown = NO;
@@ -1982,6 +2010,14 @@ static void NCLRNotePointerAtPixel(CGPoint pixel) {
                                               repeats:YES];
     [NSRunLoop.mainRunLoop addTimer:self.attachTimer forMode:NSRunLoopCommonModes];
     [self attach];
+    // The game window is created a moment after start(). A dispatch block is
+    // an independent path to the same attach, so a delayed main-run-loop timer
+    // cannot leave the player without either the pad or the touch controls.
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [weakSelf attach];
+    });
 }
 
 - (void)refresh {
@@ -2010,14 +2046,22 @@ static void NCLRNotePointerAtPixel(CGPoint pixel) {
 - (UIView *)gameView {
     UIView *game = NCLRFindGameView(NCLRGameWindow());
     if (game) return game;
+    // A previous run's game window stays in the scene after Quit Game, only
+    // hidden. Attaching the pad there left it invisible and swallowed the
+    // touches while the live game got nothing, so only visible windows count;
+    // the key one wins when there are several.
+    UIView *fallback = nil;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
-            game = NCLRFindGameView(candidate);
-            if (game) return game;
+            if (candidate.hidden || candidate.alpha < 0.01) continue;
+            UIView *found = NCLRFindGameView(candidate);
+            if (!found) continue;
+            if (candidate.isKeyWindow) return found;
+            if (!fallback) fallback = found;
         }
     }
-    return nil;
+    return fallback;
 }
 
 - (void)attach {
@@ -2026,9 +2070,27 @@ static void NCLRNotePointerAtPixel(CGPoint pixel) {
         return;
     }
     UIView *game = [self gameView];
-    if (!game) return;
+    static NSInteger misses;
+    if (!game) {
+        // The timer runs every half second from launch until winit makes its
+        // window; keep one line every 5 s in engine.log as evidence without
+        // flooding it.
+        if (misses++ % 10 == 0) {
+            NCLRVirtualMouseLog(@"no game view yet (#%ld)", (long)misses);
+        }
+        return;
+    }
+    misses = 0;
     CGRect frame = game.bounds;
-    if (frame.size.width < 1.0 || frame.size.height < 1.0) return;
+    if (frame.size.width < 1.0 || frame.size.height < 1.0) {
+        static BOOL loggedEmpty;
+        if (!loggedEmpty) {
+            loggedEmpty = YES;
+            NCLRVirtualMouseLog(@"game view has no size yet: %@",
+                                NSStringFromClass(game.class));
+        }
+        return;
+    }
     if (self.overlay.superview == game) {
         // Rotation, Stage Manager or the keyboard can resize the game view.
         // The old code kept the first bounds, so the cursor's Y was computed
@@ -2086,9 +2148,27 @@ static void NCLRNotePointerAtPixel(CGPoint pixel) {
     self.overlay = overlay;
     [game addSubview:overlay];
     [self layoutButtons];
-    NCLRLog(@"virtual mouse: host %@ %.0fx%.0f", NSStringFromClass(game.class),
-            frame.size.width, frame.size.height);
+    NCLRVirtualMouseLog(@"attached host=%@ bounds=%.0fx%.0f hostScale=%.2f overlayScale=%.2f screenScale=%.2f pixelScale=%.2f",
+                        NSStringFromClass(game.class), frame.size.width, frame.size.height,
+                        game.contentScaleFactor, overlay.contentScaleFactor,
+                        (game.window.screen ?: UIScreen.mainScreen).scale, [self pixelScale]);
     [self flushDeltaX:0.0 deltaY:0.0];
+}
+
+/// Pixels per point in the game view's coordinate space. The overlay itself
+/// does not draw, so UIKit may leave its `contentScaleFactor` at 1 even on a
+/// 3x screen; using that made the cursor's absolute position and the turn
+/// deltas a third of what they should be, which is why dragging barely moved
+/// the pointer and clicks missed.
+- (CGFloat)pixelScale {
+    // The surface is configured in physical pixels (the engine logged
+    // 2622x1206 for an 874x402-point view), so the screen's scale is the
+    // authority. A winit view that does not draw itself may report 1 here
+    // even on a 3x phone; the host's value is only a fallback.
+    UIScreen *screen = self.overlay.window.screen ?: UIScreen.mainScreen;
+    if (screen.scale > 0.0) return screen.scale;
+    CGFloat host = self.overlay.superview.contentScaleFactor;
+    return host > 0.0 ? host : 1.0;
 }
 
 - (UIButton *)button:(NSString *)title tag:(NSInteger)tag {
@@ -2143,11 +2223,26 @@ static void NCLRNotePointerAtPixel(CGPoint pixel) {
     return ![touch.view isKindOfClass:UIButton.class];
 }
 
+/// The winit view may install its own recognizers (pinch, rotation, its pan
+/// API); the pad's drag must not lose the arbitration to one of them.
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    (void)gestureRecognizer;
+    (void)other;
+    return YES;
+}
+
 - (void)panned:(UIPanGestureRecognizer *)pan {
     UIView *view = pan.view;
     CGPoint translation = [pan translationInView:view];
     [pan setTranslation:CGPointZero inView:view];
-    CGFloat scale = view.contentScaleFactor > 0.0 ? view.contentScaleFactor : 1.0;
+    CGFloat scale = [self pixelScale];
+    static BOOL loggedPan;
+    if (!loggedPan) {
+        loggedPan = YES;
+        NCLRVirtualMouseLog(@"pan began pixelScale=%.2f translation=%.1f,%.1f",
+                            scale, translation.x, translation.y);
+    }
     // The cursor follows the finger one point per point (so it stays under
     // it); the view the drag turns follows the mouse sensitivity setting.
     self.cursor = CGPointMake(self.cursor.x + translation.x, self.cursor.y + translation.y);
@@ -2179,12 +2274,17 @@ static void NCLRNotePointerAtPixel(CGPoint pixel) {
     horizon_ios_hardware_mouse_button(0, 1);
     horizon_ios_hardware_mouse_button(0, 0);
     [self.feedback impactOccurred];
+    static BOOL loggedTap;
+    if (!loggedTap) {
+        loggedTap = YES;
+        NCLRVirtualMouseLog(@"tap at %.0f,%.0f", point.x, point.y);
+    }
 }
 
 - (void)flushDeltaX:(CGFloat)dx deltaY:(CGFloat)dy {
     UIView *view = self.overlay;
-    CGFloat scale = view ? (view.contentScaleFactor > 0.0 ? view.contentScaleFactor : 1.0) : 1.0;
     if (!view || self.bounds.height <= 0.0) return;
+    CGFloat scale = [self pixelScale];
     // The engine's cursor position counts physical pixels with Y from the
     // bottom of the surface, which is the space `notePointerAtPixel` sends.
     CGPoint pixel = CGPointMake(self.cursor.x * scale, (self.bounds.height - self.cursor.y) * scale);
@@ -2202,6 +2302,12 @@ static void NCLRNotePointerAtPixel(CGPoint pixel) {
     }
     horizon_ios_hardware_mouse_button(left ? 0 : 1, 1);
     [self.feedback impactOccurred];
+    static BOOL loggedPress;
+    if (!loggedPress) {
+        loggedPress = YES;
+        NCLRVirtualMouseLog(@"first button press %@ at %.0f,%.0f",
+                            left ? @"L" : @"R", self.cursor.x, self.cursor.y);
+    }
 }
 
 - (void)release:(UIButton *)sender {
