@@ -158,6 +158,16 @@ pub extern "C" fn horizon_ios_gamepad_style(style: i32) {
     let _ = style;
 }
 
+/// The shell's virtual-mouse drag is active: one finger is turning the view.
+/// The touch layer leaves that finger's look to the shell's own motion.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_set_virtual_mouse(active: i32) {
+    #[cfg(target_os = "ios")]
+    horizon_client::entry::set_ios_virtual_mouse(active != 0);
+    #[cfg(not(target_os = "ios"))]
+    let _ = active;
+}
+
 /// Returns a NUL-terminated UTF-8 diagnostics string owned by this library.
 ///
 /// The pointer stays valid for the lifetime of the process.

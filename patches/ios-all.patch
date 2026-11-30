@@ -1711,7 +1711,7 @@ index 7b7a557..8b097d7 100644
  # DirectX 12 driver (`graphicsApi`, graphics.rs).
  wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
 diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
-index 78cfdee..9639032 100644
+index 78cfdee..a2adfad 100644
 --- a/crates/horizon-client/src/entry.rs
 +++ b/crates/horizon-client/src/entry.rs
 @@ -3,6 +3,9 @@
@@ -1743,7 +1743,7 @@ index 78cfdee..9639032 100644
      Startup {
          launch,
          options,
-@@ -47,6 +54,150 @@ pub fn prepare() -> Startup {
+@@ -47,6 +54,171 @@ pub fn prepare() -> Startup {
      }
  }
  
@@ -1790,6 +1790,27 @@ index 78cfdee..9639032 100644
 +#[cfg(target_os = "ios")]
 +pub(crate) fn ios_hardware_mouse() -> bool {
 +    IOS_HARDWARE_MOUSE.load(Ordering::SeqCst)
++}
++
++/// The shell's virtual-mouse drag is active: one finger is turning the view,
++/// so the touch layer must leave that finger's look to the drag instead of
++/// turning the camera a second time.
++#[cfg(target_os = "ios")]
++static IOS_VIRTUAL_MOUSE: AtomicBool = AtomicBool::new(false);
++
++#[cfg(target_os = "ios")]
++pub fn set_ios_virtual_mouse(active: bool) {
++    IOS_VIRTUAL_MOUSE.store(active, Ordering::SeqCst);
++}
++
++#[cfg(target_os = "ios")]
++pub fn ios_virtual_mouse() -> bool {
++    IOS_VIRTUAL_MOUSE.load(Ordering::SeqCst)
++}
++
++#[cfg(not(target_os = "ios"))]
++pub fn ios_virtual_mouse() -> bool {
++    false
 +}
 +
 +#[cfg(target_os = "ios")]
@@ -2275,7 +2296,7 @@ index 9f0fa37..5f030d8 100644
                  self.physical_buttons
                      .iter()
 diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
-index 16664ff..11ea05c 100644
+index 16664ff..c513c49 100644
 --- a/crates/horizon-client/src/game/interface/pointer_capture.rs
 +++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
 @@ -7,6 +7,36 @@ fn studio_suppresses_focus_pause(replay_active: bool, freecam_active: bool) -> b
@@ -2315,7 +2336,14 @@ index 16664ff..11ea05c 100644
      /// The options `MouseHandler.turnPlayer` reads.
      pub(super) fn look_options(&self) -> LookOptions {
          LookOptions {
-@@ -27,7 +57,10 @@ impl Game<'_> {
+@@ -23,11 +53,16 @@ impl Game<'_> {
+     pub(super) fn apply_mouse_look(&mut self) {
+         let mut look = self.look_options();
+         let time = self.started.elapsed().as_secs_f64();
+-        let pointer = self.captured || self.agent_pointer;
++        let pointer = self.captured
++            || self.agent_pointer
++            || (cfg!(target_os = "ios") && crate::entry::ios_virtual_mouse());
          let grabbed = pointer
              && self.screen == Screen::Playing
              && (self.player.is_some() || self.studio.flying());
@@ -2327,7 +2355,7 @@ index 16664ff..11ea05c 100644
          if active
              && grabbed
              && mod_api::__private::listened(mod_api::HookId::CalculatePlayerTurn)
-@@ -55,6 +88,264 @@ impl Game<'_> {
+@@ -55,6 +90,268 @@ impl Game<'_> {
          let zoom = self.zoom_turn_scale();
          self.turn_player(x * zoom, y * zoom);
      }
@@ -2392,7 +2420,11 @@ index 16664ff..11ea05c 100644
 +            // gesture. Drop any latch it left behind instead of mining again.
 +            self.touch.clear();
 +        }
-+        if turns != [0.0, 0.0] {
++        // The shell's virtual-mouse drag owns a one-finger look: it sends
++        // the motion itself, and turning here as well would be twice the
++        // finger's travel. Multi-touch and non-drag touches keep this path.
++        let virtual_mouse = cfg!(target_os = "ios") && crate::entry::ios_virtual_mouse();
++        if turns != [0.0, 0.0] && !virtual_mouse {
 +            let degrees = horizon_client_render::touch::camera_delta(
 +                turns,
 +                width,
@@ -2592,7 +2624,7 @@ index 16664ff..11ea05c 100644
      /// `Minecraft.pause`: a single-player game with a pausing screen open.
      pub(super) fn pauses_game(&self) -> bool {
          self.has_singleplayer_server()
-@@ -180,6 +471,16 @@ impl Game<'_> {
+@@ -180,6 +477,16 @@ impl Game<'_> {
              // InputQuirks.RESTORE_KEY_STATE_AFTER_MOUSE_GRAB is off (macOS).
              self.restore_held_keys();
          }
@@ -2609,7 +2641,7 @@ index 16664ff..11ea05c 100644
          let Some(window) = &self.window else { return };
          let size = self.renderer.as_ref().map_or_else(
              || window.inner_size().into(),
-@@ -326,11 +627,16 @@ impl Game<'_> {
+@@ -326,11 +633,16 @@ impl Game<'_> {
              );
          }
          // Outside a run, a window whose grab is the system's holds it exactly while the game
@@ -2664,6 +2696,32 @@ index 0358ca2..422138b 100644
          // No ClientHost exists while resources load. Toast candidates are
          // admitted on handoff to Game, before their first animation or sound.
      }
+diff --git a/crates/horizon-client/src/game/items/recipe_book.rs b/crates/horizon-client/src/game/items/recipe_book.rs
+index 3ae70f4..abef992 100644
+--- a/crates/horizon-client/src/game/items/recipe_book.rs
++++ b/crates/horizon-client/src/game/items/recipe_book.rs
+@@ -209,11 +209,17 @@ impl Game<'_> {
+             return None;
+         }
+         match self.container_kind() {
++            // A crafting table has no block entity of its own: the server menu
++            // lives in `remote`, so the old `remote.menu.is_none()` guard hid
++            // the green book on every table. `craft_table` is set only by the
++            // vanilla table interaction (2x2 inventory crafting leaves it
++            // unset), so it selects the book without catching mod menus.
+             None if self.container.is_none()
+-                && self
+-                    .remote
+-                    .as_ref()
+-                    .is_none_or(|r| r.menu.as_ref().is_none()) =>
++                && (self.craft_table.is_some()
++                    || self
++                        .remote
++                        .as_ref()
++                        .is_none_or(|r| r.menu.as_ref().is_none())) =>
+             {
+                 Some(BookType::Crafting)
+             }
 diff --git a/crates/horizon-client/src/game/modding/native_mapping_presses.rs b/crates/horizon-client/src/game/modding/native_mapping_presses.rs
 index fd96e76..abd3ae4 100644
 --- a/crates/horizon-client/src/game/modding/native_mapping_presses.rs
@@ -3152,7 +3210,7 @@ index ee73abf..3704fed 100644
      pub(super) fn facts(&self) -> &BlockFacts {
          &self.core.facts
 diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
-index 6a86a75..87c228a 100644
+index 6a86a75..84f6a95 100644
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
 @@ -312,9 +312,50 @@ impl Game<'_> {
@@ -3270,7 +3328,7 @@ index 6a86a75..87c228a 100644
              );
              let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
              let action = match (event.state, event.repeat) {
-@@ -461,11 +517,15 @@ impl ApplicationHandler for Game<'_> {
+@@ -461,11 +517,16 @@ impl ApplicationHandler for Game<'_> {
      fn device_event(&mut self, event_loop: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
          // A composited view renders offscreen but its keyboard/mouse owner still
          // controls a visible native window. A headless offscreen run never does.
@@ -3281,8 +3339,10 @@ index 6a86a75..87c228a 100644
          if self.pending_save.is_none()
              && !self.scripted_run()
              && !self.unclaimed_window
-             && self.captured
+-            && self.captured
 -            && self.focused
++            && (self.captured
++                || (cfg!(target_os = "ios") && crate::entry::ios_virtual_mouse()))
 +            && (self.focused || cfg!(target_os = "ios"))
              && self.keyboard_mouse
              && (!self.options.offscreen || self.split_window)
