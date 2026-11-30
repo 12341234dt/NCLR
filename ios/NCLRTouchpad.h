@@ -11,11 +11,13 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (instancetype)initWithDocumentsDirectory:(NSString *)documentsDirectory NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
+- (BOOL)prepareForGameWithError:(NSError * _Nullable * _Nullable)error;
 - (BOOL)saveWithError:(NSError * _Nullable * _Nullable)error;
 
 @end
 
-UIView *NCLRTouchpadPreview(NCLRTouchpadProfile *profile);
+NSArray<NSString *> *NCLRTouchpadSceneTitles(void);
+UIView *NCLRTouchpadPreview(NCLRTouchpadProfile *profile, NSUInteger sceneIndex);
 
 @interface NCLRTouchpadEditorController : UIViewController
 

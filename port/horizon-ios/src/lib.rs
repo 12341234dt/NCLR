@@ -51,7 +51,12 @@ pub extern "C" fn horizon_ios_hardware_key(
     modifiers: u8,
 ) {
     #[cfg(target_os = "ios")]
-    winit::platform::ios::send_hardware_key(usage, pressed != 0, repeat != 0, modifiers);
+    {
+        if pressed != 0 && repeat == 0 {
+            horizon_client::entry::note_ios_keyboard_mouse_input();
+        }
+        winit::platform::ios::send_hardware_key(usage, pressed != 0, repeat != 0, modifiers);
+    }
     #[cfg(not(target_os = "ios"))]
     let _ = (usage, pressed, repeat, modifiers);
 }
@@ -60,7 +65,12 @@ pub extern "C" fn horizon_ios_hardware_key(
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_hardware_mouse_motion(dx: f64, dy: f64, x: f64, y: f64) {
     #[cfg(target_os = "ios")]
-    winit::platform::ios::send_hardware_mouse_motion(dx, dy, x, y);
+    {
+        if dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0) {
+            horizon_client::entry::note_ios_keyboard_mouse_input();
+        }
+        winit::platform::ios::send_hardware_mouse_motion(dx, dy, x, y);
+    }
     #[cfg(not(target_os = "ios"))]
     let _ = (dx, dy, x, y);
 }
@@ -69,7 +79,12 @@ pub extern "C" fn horizon_ios_hardware_mouse_motion(dx: f64, dy: f64, x: f64, y:
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_hardware_mouse_button(button: i32, pressed: i32) {
     #[cfg(target_os = "ios")]
-    winit::platform::ios::send_hardware_mouse_button(button as u8, pressed != 0);
+    {
+        if pressed != 0 {
+            horizon_client::entry::note_ios_keyboard_mouse_input();
+        }
+        winit::platform::ios::send_hardware_mouse_button(button as u8, pressed != 0);
+    }
     #[cfg(not(target_os = "ios"))]
     let _ = (button, pressed);
 }
@@ -77,7 +92,12 @@ pub extern "C" fn horizon_ios_hardware_mouse_button(button: i32, pressed: i32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_hardware_mouse_scroll(dx: f64, dy: f64) {
     #[cfg(target_os = "ios")]
-    winit::platform::ios::send_hardware_mouse_scroll(dx, dy);
+    {
+        if dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0) {
+            horizon_client::entry::note_ios_keyboard_mouse_input();
+        }
+        winit::platform::ios::send_hardware_mouse_scroll(dx, dy);
+    }
     #[cfg(not(target_os = "ios"))]
     let _ = (dx, dy);
 }

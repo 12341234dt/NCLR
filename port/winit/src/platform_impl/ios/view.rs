@@ -479,8 +479,13 @@ impl WinitView {
         let mut touch_events = Vec::new();
         let os_supports_force = app_state::os_capabilities().force_touch;
         for touch in touches {
-            let logical_location = touch.locationInView(None);
             let touch_type = touch.r#type();
+            // GameController delivers the external pointer separately. A
+            // UIKit pointer contact cannot switch the game to touch controls.
+            if !matches!(touch_type, UITouchType::Direct | UITouchType::Pencil) {
+                continue;
+            }
+            let logical_location = touch.locationInView(None);
             let force = if os_supports_force {
                 let trait_collection = self.traitCollection();
                 let touch_capability = trait_collection.forceTouchCapability();

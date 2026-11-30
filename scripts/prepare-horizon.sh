@@ -85,6 +85,8 @@ PIXEL_REMOVED=false
 TOUCHPAD_REMOVED=false
 TOUCHPAD_HARDWARE_REMOVED=false
 TOUCHPAD_OPACITY_REMOVED=false
+TOUCHPAD_MENU_REMOVED=false
+TOUCHPAD_INPUT_MODE_REMOVED=false
 restore_touch_overlay() {
     if "$TOUCH_REMOVED"; then
         apply_horizon_patch "$ROOT/patches/mod-api-touch-input.patch"
@@ -101,11 +103,25 @@ restore_touch_overlay() {
     if "$TOUCHPAD_OPACITY_REMOVED"; then
         apply_horizon_patch "$ROOT/patches/touchpad-opacity.patch"
     fi
+    if "$TOUCHPAD_MENU_REMOVED"; then
+        apply_horizon_patch "$ROOT/patches/touchpad-menu.patch"
+    fi
+    if "$TOUCHPAD_INPUT_MODE_REMOVED"; then
+        apply_horizon_patch "$ROOT/patches/touchpad-input-mode.patch"
+    fi
 }
 trap restore_touch_overlay EXIT
 
 # The touch overlay changes lines introduced by ios-all.patch. Remove that
 # known overlay before checking the base patch, then reapply it below.
+if apply_horizon_patch --reverse --check "$ROOT/patches/touchpad-input-mode.patch" 2>/dev/null; then
+    apply_horizon_patch --reverse "$ROOT/patches/touchpad-input-mode.patch"
+    TOUCHPAD_INPUT_MODE_REMOVED=true
+fi
+if apply_horizon_patch --reverse --check "$ROOT/patches/touchpad-menu.patch" 2>/dev/null; then
+    apply_horizon_patch --reverse "$ROOT/patches/touchpad-menu.patch"
+    TOUCHPAD_MENU_REMOVED=true
+fi
 if apply_horizon_patch --reverse --check "$ROOT/patches/touchpad-opacity.patch" 2>/dev/null; then
     apply_horizon_patch --reverse "$ROOT/patches/touchpad-opacity.patch"
     TOUCHPAD_OPACITY_REMOVED=true
@@ -139,7 +155,7 @@ fi
 # The mod API's touch hook: a hook declaration, its entry point and the call in
 # the touch path. Optional mods may subscribe to it; the engine build does not
 # require any particular package to be present. Applied on top of the iOS patch.
-for patch in mod-api-touch-input pixel-touch-controls touchpad-layout touchpad-hardware-mode touchpad-opacity; do
+for patch in mod-api-touch-input pixel-touch-controls touchpad-layout touchpad-hardware-mode touchpad-opacity touchpad-menu touchpad-input-mode; do
     if apply_horizon_patch --check "$ROOT/patches/$patch.patch"; then
         apply_horizon_patch "$ROOT/patches/$patch.patch"
     elif apply_horizon_patch --reverse --check "$ROOT/patches/$patch.patch"; then
@@ -154,6 +170,8 @@ for patch in mod-api-touch-input pixel-touch-controls touchpad-layout touchpad-h
         touchpad-layout) TOUCHPAD_REMOVED=false ;;
         touchpad-hardware-mode) TOUCHPAD_HARDWARE_REMOVED=false ;;
         touchpad-opacity) TOUCHPAD_OPACITY_REMOVED=false ;;
+        touchpad-menu) TOUCHPAD_MENU_REMOVED=false ;;
+        touchpad-input-mode) TOUCHPAD_INPUT_MODE_REMOVED=false ;;
     esac
 done
 

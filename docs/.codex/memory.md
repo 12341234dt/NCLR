@@ -1,6 +1,6 @@
 # 实现记忆
 
-Last reviewed 2026-11-29
+Last reviewed 2026-11-30
 
 - 页面转场只捕获右侧内容区域，快照通过根视图绘制以包含背景。
 - 页面切换模糊开关的新用户默认值为关闭，已有 `NSUserDefaults` 值优先保留。
@@ -26,10 +26,12 @@ Last reviewed 2026-11-29
 - 历史 `horizon-wasm-std.wasm` 的完整编译器与 SDK 来源未核实，清单以 null 如实记录。1.99.1 成员已用固定 SDK 重建并核对完整字节。
 
 - touchpad 配置由 `ios/NCLRTouchpad.m` 与 `patches/touchpad-layout.patch` 共同维护。v1 的 `layouts` 包含 `world`、`inventory`、`pause`。按键中心使用视口比例，尺寸使用短边比例，`move` 是整组正方形。屏幕和焦点改变时释放自定义按键的触点状态。
+- `defaultsVersion: 2` 记录菜单默认布局迁移，JSON 格式仍为 v1。启动器从旧菜单移除内建 `escape` 和 `keyboard`，保留已有 X 和其他自定义记录，缺少 X 才补默认值。迁移随保存或进游戏写入，迁移后的显式空数组保留删除结果。引擎靠 `touchpad-menu.patch` 只绘制和命中配置里的菜单自定义键，切换场景后继续消费已认领手指的移动与抬起。
 - touchpad 不透明度分两层：顶层 `opacity` 控制整页，按键的 `opacity` 控制单个控件；`patches/touchpad-opacity.patch` 在布局补丁和硬件模式补丁之后应用，游戏内按两层值相乘绘制，缺省值为 1.0。启动器预览对每张贴图和文字显式传入 alpha；`CGContext` 全局 alpha 不会影响这些图片绘制。
 - v1 自定义按钮用可选的 `keys` 数组保存组合键，`key` 保存首个键值兼容单键读取。组合修饰键与实体键盘状态分别持有，游戏动作合并读取。多个触点共享相同键值时，由最后一个触点释放该键。
 - 启动器通过 `HORIZON_IOS_TOUCH_CONTROLLER` 把当前选择交给引擎。首次启动迁移旧实验开关的选择及移动、交互选项，现有 keypad 布局保留原 JSON。陀螺仪和鼠标偏好迁移至 `NSUserDefaults`。
-- 基础 iOS 补丁之上依次应用 Mod 触控、基岩版手势和 touchpad 布局。准备脚本反向移除这三层，再顺序恢复。补丁更新后使用新准备树核对源码。
+- 基础 iOS 补丁之上依次应用 Mod 触控、基岩版手势和 touchpad 的布局、键鼠、透明度、菜单、输入模式切换补丁。准备脚本反向移除叠加补丁，再顺序恢复。
+- `touchpad-input-mode.patch` 将设备连接状态与键鼠模式分开。GameController 的实际输入进入键鼠模式，直接触摸先切换回触控，再执行命中和世界手势；持有的手指离开前禁止键鼠模式切换。UIKit 的间接指针触点由独立的鼠标输入路径处理。
 - 菜单触摸转换为鼠标左键后，跨界面释放仍需走鼠标路径。否则 `physical_buttons` 残留左键，`apply_touch_attack` 的多设备保护会保留攻击状态。`menu_mouse_touch` 按手指记录该输入，`route_menu_mouse_touch` 覆盖进入世界后的释放、取消与其他手指隔离。
 - 像素动作键在地面也为下降格预留空间，并避让下方背包、副手和盾牌。飞行与浅水的上升键复用跳跃锚点。斜方向按纵向移动状态分别显示前方或后方两个角。
 - touchpad 从 `touchpad.json` 读取移动和交互选项。keypad 的 `mode` 与 `split_controls` 沿用原格式。

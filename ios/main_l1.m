@@ -3087,10 +3087,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     NSError *touchError = nil;
     BOOL touchReady = YES;
     if ([touchController isEqualToString:@"touchpad"]) {
-        if (![files fileExistsAtPath:NCLRTouchpadPath()]) {
-            NCLRTouchpadProfile *profile = NCLRReadTouchpadProfile();
-            touchReady = [profile saveWithError:&touchError];
-        }
+        touchReady = [NCLRReadTouchpadProfile() prepareForGameWithError:&touchError];
     } else {
         touchReady = [NCLRKeymap.shared saveWithError:&touchError];
     }
@@ -5692,6 +5689,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 @property (nonatomic, strong) UIStackView *modeOptions;
 @property (nonatomic, strong) UIStackView *touchWorkspace;
 @property (nonatomic, strong) NSLayoutConstraint *controllerCardWidth;
+@property (nonatomic, strong) UISegmentedControl *previewSceneControl;
 @property (nonatomic, strong) UIView *previewSlot;
 @property (nonatomic, strong) NSLayoutConstraint *previewHeightLimit;
 @property (nonatomic, strong) UIView *layoutPreview;
@@ -5775,7 +5773,12 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     opacityOptions.axis = UILayoutConstraintAxisVertical;
     opacityOptions.spacing = 4;
     self.touchpadOpacityOptions = opacityOptions;
-    UIView *previewCard = [self touchCardWithContents:@[previewHeader, self.previewSlot, self.touchpadOpacityOptions]];
+    self.previewSceneControl = [self selectorWithItems:NCLRTouchpadSceneTitles()
+                                                 label:@"预览场景" action:@selector(previewSceneChanged)];
+    self.previewSceneControl.selectedSegmentIndex = 0;
+    UIView *previewCard = [self touchCardWithContents:@[
+        previewHeader, self.previewSceneControl, self.previewSlot, self.touchpadOpacityOptions
+    ]];
     self.touchWorkspace = [[UIStackView alloc] initWithArrangedSubviews:@[controllerCard, previewCard]];
     self.touchWorkspace.axis = UILayoutConstraintAxisVertical;
     self.touchWorkspace.spacing = 12;
@@ -5901,7 +5904,13 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [self saveTouchpadOpacity:NO];
 }
 
+- (void)previewSceneChanged {
+    [self saveTouchpadOpacity:YES];
+    [self updatePreview];
+}
+
 - (void)updatePreview {
+    self.previewSceneControl.hidden = self.touchpad == nil;
     [self.layoutPreview removeFromSuperview];
     UIView *preview;
     if (self.touchpad) {
@@ -5909,7 +5918,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
         self.interactionControl.selectedSegmentIndex = [self.touchpad.interaction isEqualToString:@"crosshair"] ? 0 : 1;
         self.savedTouchpadOpacity = self.touchpad.opacity;
         [self syncTouchpadOpacity];
-        preview = NCLRTouchpadPreview(self.touchpad);
+        preview = NCLRTouchpadPreview(self.touchpad, self.previewSceneControl.selectedSegmentIndex);
     } else {
         self.touchpadOpacityOptions.hidden = YES;
         preview = [[NCLRKeypadPreview alloc] init];
@@ -6943,7 +6952,13 @@ static CIContext *NCLRTransitionCIContext(void) {
 @implementation NCLRAppDelegate
 - (BOOL)application:(UIApplication *)application
     didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
-    NCLRActiveTouchController();
+    if ([NCLRActiveTouchController() isEqualToString:@"touchpad"] &&
+        ![NSFileManager.defaultManager fileExistsAtPath:NCLRTouchpadPath()]) {
+        NSError *error = nil;
+        if (![NCLRReadTouchpadProfile() prepareForGameWithError:&error]) {
+            NSLog(@"Unable to create the default touchpad layout: %@", error);
+        }
+    }
     (void)NCLRInputPreferences.shared;
     return YES;
 }
