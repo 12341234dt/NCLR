@@ -1315,7 +1315,7 @@ index e57f2d8..9835fe7 100644
 +            self.sprint_with_joystick = sprint;
 +        }
 +        if let Some(sensitivity) = json.get("sensitivity").and_then(|v| v.as_f64()) {
-+            self.sensitivity = (sensitivity as f32).clamp(0.3, 2.5);
++            self.sensitivity = (sensitivity as f32).clamp(0.5, 2.0);
 +        }
 +        if let Some(deadzone) = json.get("joystickDeadzone").and_then(|v| v.as_f64()) {
 +            self.joystick_deadzone = (deadzone as f32).clamp(0.05, 0.35);

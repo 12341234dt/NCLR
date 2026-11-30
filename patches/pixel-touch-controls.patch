@@ -1736,12 +1736,12 @@ new file mode 100644
 +        include_bytes!("assets/starling_open_source/chat_pressed.png"),
 +    ),
 +    (
-+        "bedrock/starling_open_source/command",
-+        include_bytes!("assets/starling_open_source/command.png"),
++        "bedrock/native_so/keyboard",
++        include_bytes!("assets/native_so/keyboard.png"),
 +    ),
 +    (
-+        "bedrock/starling_open_source/command_pressed",
-+        include_bytes!("assets/starling_open_source/command_pressed.png"),
++        "bedrock/native_so/keyboard_pressed",
++        include_bytes!("assets/native_so/keyboard_pressed.png"),
 +    ),
 +    (
 +        "bedrock/starling_open_source/custom_shield",
@@ -2309,7 +2309,7 @@ new file mode 100644
 +                Control::Settings => "native_so/hide_ui",
 +                Control::Offhand => "starling_open_source/offhand",
 +                Control::Shield => "starling_open_source/custom_shield",
-+                Control::Keyboard => "starling_open_source/command",
++                Control::Keyboard => "native_so/keyboard",
 +                Control::Move => return false,
 +                _ => "",
 +            },

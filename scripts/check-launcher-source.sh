@@ -33,6 +33,9 @@ if nclr_uses_touchpad_layout "$MAIN_SOURCE"; then
     test -s "$ROOT/ios/NCLRTouchpad.m"
     test -s "$ROOT/ios/NCLRTouchpad.h"
     test -s "$ROOT/assets/bedrock-touch/custom_button.png"
+    test -s "$ROOT/assets/bedrock-touch/native_so/keyboard.png"
+    test -s "$ROOT/assets/bedrock-touch/native_so/esc.png"
+    test -s "$ROOT/assets/bedrock-touch/native_so/esc_pressed.png"
 fi
 
 if [ "$COMPILE" = 1 ]; then

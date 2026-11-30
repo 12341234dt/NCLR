@@ -79,69 +79,38 @@ elif 'winit = { path = "third_party/winit" }' not in text:
 workspace.write_text(text)
 PY
 
-# Restore the overlay even when a locally modified tree cannot pass the base check.
-TOUCH_REMOVED=false
-PIXEL_REMOVED=false
-TOUCHPAD_REMOVED=false
-TOUCHPAD_HARDWARE_REMOVED=false
-TOUCHPAD_OPACITY_REMOVED=false
-TOUCHPAD_MENU_REMOVED=false
-TOUCHPAD_INPUT_MODE_REMOVED=false
+# Apply overlays in dependency order and remove them in reverse before
+# checking ios-all.patch. Restore any removed overlay if preparation fails.
+touch_patches=(
+    mod-api-touch-input
+    pixel-touch-controls
+    touchpad-layout
+    touchpad-hardware-mode
+    touchpad-opacity
+    touchpad-menu
+    touchpad-scene-opacity
+    touchpad-input-mode
+    touchpad-sensitivity
+    touchpad-sprint
+    touchpad-esc-art
+)
+removed_touch_patches=()
 restore_touch_overlay() {
-    if "$TOUCH_REMOVED"; then
-        apply_horizon_patch "$ROOT/patches/mod-api-touch-input.patch"
-    fi
-    if "$PIXEL_REMOVED"; then
-        apply_horizon_patch "$ROOT/patches/pixel-touch-controls.patch"
-    fi
-    if "$TOUCHPAD_REMOVED"; then
-        apply_horizon_patch "$ROOT/patches/touchpad-layout.patch"
-    fi
-    if "$TOUCHPAD_HARDWARE_REMOVED"; then
-        apply_horizon_patch "$ROOT/patches/touchpad-hardware-mode.patch"
-    fi
-    if "$TOUCHPAD_OPACITY_REMOVED"; then
-        apply_horizon_patch "$ROOT/patches/touchpad-opacity.patch"
-    fi
-    if "$TOUCHPAD_MENU_REMOVED"; then
-        apply_horizon_patch "$ROOT/patches/touchpad-menu.patch"
-    fi
-    if "$TOUCHPAD_INPUT_MODE_REMOVED"; then
-        apply_horizon_patch "$ROOT/patches/touchpad-input-mode.patch"
-    fi
+    for index in "${!touch_patches[@]}"; do
+        if [ "${removed_touch_patches[index]:-false}" = true ]; then
+            apply_horizon_patch "$ROOT/patches/${touch_patches[index]}.patch"
+        fi
+    done
 }
 trap restore_touch_overlay EXIT
 
-# The touch overlay changes lines introduced by ios-all.patch. Remove that
-# known overlay before checking the base patch, then reapply it below.
-if apply_horizon_patch --reverse --check "$ROOT/patches/touchpad-input-mode.patch" 2>/dev/null; then
-    apply_horizon_patch --reverse "$ROOT/patches/touchpad-input-mode.patch"
-    TOUCHPAD_INPUT_MODE_REMOVED=true
-fi
-if apply_horizon_patch --reverse --check "$ROOT/patches/touchpad-menu.patch" 2>/dev/null; then
-    apply_horizon_patch --reverse "$ROOT/patches/touchpad-menu.patch"
-    TOUCHPAD_MENU_REMOVED=true
-fi
-if apply_horizon_patch --reverse --check "$ROOT/patches/touchpad-opacity.patch" 2>/dev/null; then
-    apply_horizon_patch --reverse "$ROOT/patches/touchpad-opacity.patch"
-    TOUCHPAD_OPACITY_REMOVED=true
-fi
-if apply_horizon_patch --reverse --check "$ROOT/patches/touchpad-hardware-mode.patch" 2>/dev/null; then
-    apply_horizon_patch --reverse "$ROOT/patches/touchpad-hardware-mode.patch"
-    TOUCHPAD_HARDWARE_REMOVED=true
-fi
-if apply_horizon_patch --reverse --check "$ROOT/patches/touchpad-layout.patch" 2>/dev/null; then
-    apply_horizon_patch --reverse "$ROOT/patches/touchpad-layout.patch"
-    TOUCHPAD_REMOVED=true
-fi
-if apply_horizon_patch --reverse --check "$ROOT/patches/pixel-touch-controls.patch" 2>/dev/null; then
-    apply_horizon_patch --reverse "$ROOT/patches/pixel-touch-controls.patch"
-    PIXEL_REMOVED=true
-fi
-if apply_horizon_patch --reverse --check "$ROOT/patches/mod-api-touch-input.patch" 2>/dev/null; then
-    apply_horizon_patch --reverse "$ROOT/patches/mod-api-touch-input.patch"
-    TOUCH_REMOVED=true
-fi
+for ((index = ${#touch_patches[@]} - 1; index >= 0; index--)); do
+    patch_path="$ROOT/patches/${touch_patches[index]}.patch"
+    if apply_horizon_patch --reverse --check "$patch_path" 2>/dev/null; then
+        apply_horizon_patch --reverse "$patch_path"
+        removed_touch_patches[index]=true
+    fi
+done
 
 if apply_horizon_patch --check "$ROOT/patches/ios-all.patch"; then
     apply_horizon_patch "$ROOT/patches/ios-all.patch"
@@ -152,10 +121,8 @@ else
     exit 1
 fi
 
-# The mod API's touch hook: a hook declaration, its entry point and the call in
-# the touch path. Optional mods may subscribe to it; the engine build does not
-# require any particular package to be present. Applied on top of the iOS patch.
-for patch in mod-api-touch-input pixel-touch-controls touchpad-layout touchpad-hardware-mode touchpad-opacity touchpad-menu touchpad-input-mode; do
+for index in "${!touch_patches[@]}"; do
+    patch="${touch_patches[index]}"
     if apply_horizon_patch --check "$ROOT/patches/$patch.patch"; then
         apply_horizon_patch "$ROOT/patches/$patch.patch"
     elif apply_horizon_patch --reverse --check "$ROOT/patches/$patch.patch"; then
@@ -164,15 +131,7 @@ for patch in mod-api-touch-input pixel-touch-controls touchpad-layout touchpad-h
         echo "patch $patch does not apply to $PIN" >&2
         exit 1
     fi
-    case "$patch" in
-        mod-api-touch-input) TOUCH_REMOVED=false ;;
-        pixel-touch-controls) PIXEL_REMOVED=false ;;
-        touchpad-layout) TOUCHPAD_REMOVED=false ;;
-        touchpad-hardware-mode) TOUCHPAD_HARDWARE_REMOVED=false ;;
-        touchpad-opacity) TOUCHPAD_OPACITY_REMOVED=false ;;
-        touchpad-menu) TOUCHPAD_MENU_REMOVED=false ;;
-        touchpad-input-mode) TOUCHPAD_INPUT_MODE_REMOVED=false ;;
-    esac
+    removed_touch_patches[index]=false
 done
 
 # The experimental touch sprites are embedded by the renderer at build time.

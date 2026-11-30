@@ -26,18 +26,19 @@ Last reviewed 2026-11-30
 - 历史 `horizon-wasm-std.wasm` 的完整编译器与 SDK 来源未核实，清单以 null 如实记录。1.99.1 成员已用固定 SDK 重建并核对完整字节。
 
 - touchpad 配置由 `ios/NCLRTouchpad.m` 与 `patches/touchpad-layout.patch` 共同维护。v1 的 `layouts` 包含 `world`、`inventory`、`pause`。按键中心使用视口比例，尺寸使用短边比例，`move` 是整组正方形。屏幕和焦点改变时释放自定义按键的触点状态。
-- `defaultsVersion: 2` 记录菜单默认布局迁移，JSON 格式仍为 v1。启动器从旧菜单移除内建 `escape` 和 `keyboard`，保留已有 X 和其他自定义记录，缺少 X 才补默认值。迁移随保存或进游戏写入，迁移后的显式空数组保留删除结果。引擎靠 `touchpad-menu.patch` 只绘制和命中配置里的菜单自定义键，切换场景后继续消费已认领手指的移动与抬起。
-- touchpad 不透明度分两层：顶层 `opacity` 控制整页，按键的 `opacity` 控制单个控件；`patches/touchpad-opacity.patch` 在布局补丁和硬件模式补丁之后应用，游戏内按两层值相乘绘制，缺省值为 1.0。启动器预览对每张贴图和文字显式传入 alpha；`CGContext` 全局 alpha 不会影响这些图片绘制。
+- `defaultsVersion: 4` 把旧菜单 X 或自定义 Esc 合并为唯一的 `escape` 布局记录，移除一次性迁移的 `key`、背景和标签；JSON 格式仍为 v1。显式空数组保持为空。旧 v1 的 `escape`（无 `key`）与 `keyboard` 在读取时丢弃。`touchpad-esc-art.patch` 让引擎把菜单 `escape` 识别为固定 Esc 动作，绘制 `native_so/esc` / `_pressed` 双态图并更新按下命中；启动器预览在编辑器中提供按压预览。切换场景后继续消费已认领手指的移动与抬起。
+- touchpad 不透明度分两层：顶层 `opacities` 按 `world`、`inventory`、`pause` 保存三个场景值，按键的 `opacity` 控制单个控件；`patches/touchpad-opacity.patch` 提供两层值，`patches/touchpad-scene-opacity.patch` 按当前场景取值并在其后应用。旧版单一 `opacity` 读取后复制到三个场景，部分场景缺失时回落该值。游戏内按两层值相乘绘制。启动器预览对每张贴图和文字显式传入 alpha；`CGContext` 全局 alpha 不会影响这些图片绘制。
 - v1 自定义按钮用可选的 `keys` 数组保存组合键，`key` 保存首个键值兼容单键读取。组合修饰键与实体键盘状态分别持有，游戏动作合并读取。多个触点共享相同键值时，由最后一个触点释放该键。
 - 启动器通过 `HORIZON_IOS_TOUCH_CONTROLLER` 把当前选择交给引擎。首次启动迁移旧实验开关的选择及移动、交互选项，现有 keypad 布局保留原 JSON。陀螺仪和鼠标偏好迁移至 `NSUserDefaults`。
-- 基础 iOS 补丁之上依次应用 Mod 触控、基岩版手势和 touchpad 的布局、键鼠、透明度、菜单、输入模式切换补丁。准备脚本反向移除叠加补丁，再顺序恢复。
+- `scripts/prepare-horizon.sh` 使用同一个有序列表应用和反向移除触控补丁。菜单补丁在分场景透明度补丁之前，疾跑补丁在触控配置补丁之后。
 - `touchpad-input-mode.patch` 将设备连接状态与键鼠模式分开。GameController 的实际输入进入键鼠模式，直接触摸先切换回触控，再执行命中和世界手势；持有的手指离开前禁止键鼠模式切换。UIKit 的间接指针触点由独立的鼠标输入路径处理。
 - 菜单触摸转换为鼠标左键后，跨界面释放仍需走鼠标路径。否则 `physical_buttons` 残留左键，`apply_touch_attack` 的多设备保护会保留攻击状态。`menu_mouse_touch` 按手指记录该输入，`route_menu_mouse_touch` 覆盖进入世界后的释放、取消与其他手指隔离。
 - 像素动作键在地面也为下降格预留空间，并避让下方背包、副手和盾牌。飞行与浅水的上升键复用跳跃锚点。斜方向按纵向移动状态分别显示前方或后方两个角。
 - touchpad 从 `touchpad.json` 读取移动和交互选项。keypad 的 `mode` 与 `split_controls` 沿用原格式。
+- touchpad 摇杆的内建疾跑键在原按键记录保存 `trigger: "hold"` 或 `trigger: "tap"`，缺省为点按切换。`patches/touchpad-sprint.patch` 将触控疾跑的显式关闭传入移动模拟，使用现有疾跑抑制逻辑清除疾跑状态和速度修正，保留摇杆向量。摇杆触点结束时清除点按锁定。
 - 资源 PNG 保持用户提供的原始字节，内建贴图编译嵌入 HUD。准备脚本复制 `assets/bedrock-touch/` 作为引擎编译输入，打包脚本将同一资源目录装入启动器以绘制预览。
 - 方向键四角与正方向同尺寸，`pixel_cell` 直接按三分之一格切分。跳跃始终使用 `02_action_glyphs/jump`，不按十字键状态切换贴图。潜行双击只切换 `pixel_sneak_latched`，保持静音。通用绘制和按钮贴图对 `double_tap_sneak` 忽略触摸按压，只显示已经锁定的下蹲。飞行、入水、骑乘切换释放潜行锁定，乘船状态切换清理已有触控所有权。
-- 飞行和浅水的上升键位于跳跃锚点，下降键固定在其下方一格间距；原实现两个按钮共用锚点并被裁到同一点。顶部行只由菜单、聊天、HUD 显隐、调试和视角五个控件组成，使用 `native_so/{menu,chat,hide_ui,debug,perspective}` 的 18×18 原图与 `_pressed` 变体。潜行在十字键和摇杆状态都使用 `02_action_glyphs/sneak`。
+- 飞行和浅水的上升键位于跳跃锚点，下降键固定在其下方一格间距；原实现两个按钮共用锚点并被裁到同一点。顶部行只由菜单、聊天、HUD 显隐、调试和视角五个控件组成，使用 `native_so/{menu,chat,hide_ui,debug,perspective}` 的 18×18 原图与 `_pressed` 变体。系统键盘键使用重绘的 `native_so/keyboard` 及其 `_pressed` 变体，引擎贴图键仍沿用 `bedrock/native_so/keyboard` 以兼容旧自定义记录。潜行在十字键和摇杆状态都使用 `02_action_glyphs/sneak`。
 - 情境操作共用 `touch_context_action()` 与控制器引导查询，翻译来自既有 Verb。顶部 `Settings` 控件沿用 F1 的 HUD 显隐入口，Debug 为 F3，Perspective 为 F5。紧凑顶部行使用可见矩形命中，避免原通用外扩范围吞掉相邻按钮。
 - 背包分堆手势独立存放于 `pixel_inventory`，菜单鼠标已有所有者时沿用该输入。提交时校验原始物品与容器。快捷栏长按丢弃另存物品快照，滑出和 Mod 接管取消待执行动作。
 - HUD 显隐与乘船状态改变时释放已有触控动作，隐藏 HUD 后禁止快捷栏和额外按钮命中，顶部恢复按钮继续可用。

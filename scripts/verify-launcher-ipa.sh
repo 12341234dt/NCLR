@@ -61,6 +61,12 @@ grep -Fq 'NCLRResourceDownloadConcurrency' "$UPLOAD/symbols.txt"
 if nclr_uses_touchpad_layout "$SOURCE"; then
     grep -Fq 'NCLRTouchpadEditorController' "$UPLOAD/symbols.txt"
     cmp "$ROOT/assets/bedrock-touch/custom_button.png" "$APP/touchpad-assets/custom_button.png"
+    if [ -f "$APP/touchpad-assets/native_so/keyboard.png" ]; then
+        cmp "$ROOT/assets/bedrock-touch/native_so/keyboard.png" "$APP/touchpad-assets/native_so/keyboard.png"
+        cmp "$ROOT/assets/bedrock-touch/native_so/keyboard_pressed.png" "$APP/touchpad-assets/native_so/keyboard_pressed.png"
+    fi
+    cmp "$ROOT/assets/bedrock-touch/native_so/esc.png" "$APP/touchpad-assets/native_so/esc.png"
+    cmp "$ROOT/assets/bedrock-touch/native_so/esc_pressed.png" "$APP/touchpad-assets/native_so/esc_pressed.png"
 fi
 
 if nclr_uses_swift_sidebar "$SOURCE"; then

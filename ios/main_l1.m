@@ -1442,7 +1442,7 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
     if ([joystickSprint isKindOfClass:[NSNumber class]]) self.joystickSprint = joystickSprint.boolValue;
     NSNumber *sensitivity = json[@"sensitivity"];
     if ([sensitivity isKindOfClass:[NSNumber class]]) {
-        self.sensitivity = MAX(0.3, MIN(2.5, sensitivity.doubleValue));
+        self.sensitivity = MAX(0.5, MIN(2.0, sensitivity.doubleValue));
     }
     if ([json[@"triggerModes"] isKindOfClass:NSDictionary.class]) {
         self.triggerModes = [json[@"triggerModes"] mutableCopy];
@@ -4514,8 +4514,8 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     UILabel *sensitivityLabel = [self label:@"视角灵敏度" size:12.0 weight:UIFontWeightSemibold
                                       color:NCLRColor(0.94, 0.94, 0.94, 1.0)];
     self.sensitivitySlider = [[UISlider alloc] init];
-    self.sensitivitySlider.minimumValue = 0.4f;
-    self.sensitivitySlider.maximumValue = 2.5f;
+    self.sensitivitySlider.minimumValue = 0.5f;
+    self.sensitivitySlider.maximumValue = 2.0f;
     self.sensitivitySlider.value = NCLRKeymap.shared.sensitivity;
     self.sensitivitySlider.minimumTrackTintColor = NCLRColor(0.95, 0.95, 0.95, 1.0);
     [self.sensitivitySlider addTarget:self action:@selector(sensitivityChanged:)
@@ -5684,7 +5684,12 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 @property (nonatomic, strong) UISegmentedControl *interactionControl;
 @property (nonatomic, strong) UISlider *touchpadOpacitySlider;
 @property (nonatomic, strong) UILabel *touchpadOpacityValue;
-@property (nonatomic, assign) CGFloat savedTouchpadOpacity;
+@property (nonatomic, strong) UISlider *touchSensitivitySlider;
+@property (nonatomic, strong) UILabel *touchSensitivityValue;
+@property (nonatomic, assign) CGFloat savedTouchSensitivity;
+@property (nonatomic, strong) UIStackView *sensitivityOptions;
+@property (nonatomic, copy) NSString *savedOpacityScene;
+@property (nonatomic, assign) CGFloat savedSceneOpacity;
 @property (nonatomic, strong) UIStackView *controllerOptions;
 @property (nonatomic, strong) UIStackView *modeOptions;
 @property (nonatomic, strong) UIStackView *touchWorkspace;
@@ -5745,13 +5750,13 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     UIStackView *previewHeader = [[UIStackView alloc] initWithArrangedSubviews:@[previewTitle, edit]];
     previewHeader.alignment = UIStackViewAlignmentCenter;
     previewHeader.spacing = 12;
-    UILabel *opacityTitle = [self label:@"整体不透明度" size:14.0 weight:UIFontWeightSemibold
+    UILabel *opacityTitle = [self label:@"不透明度" size:14.0 weight:UIFontWeightSemibold
                                  color:NCLRColor(0.94, 0.94, 0.94, 1.0)];
     opacityTitle.isAccessibilityElement = NO;
     self.touchpadOpacitySlider = [[UISlider alloc] init];
     self.touchpadOpacitySlider.minimumValue = 0.15f;
     self.touchpadOpacitySlider.maximumValue = 1.0f;
-    self.touchpadOpacitySlider.accessibilityLabel = @"触控整体不透明度";
+    self.touchpadOpacitySlider.accessibilityLabel = @"触控不透明度";
     self.touchpadOpacitySlider.accessibilityIdentifier = @"nclr.touchpad.opacity";
     self.touchpadOpacitySlider.minimumTrackTintColor = NCLRColor(0.95, 0.95, 0.95, 1.0);
     [self.touchpadOpacitySlider addTarget:self action:@selector(touchpadOpacityChanged:)
@@ -5773,6 +5778,41 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     opacityOptions.axis = UILayoutConstraintAxisVertical;
     opacityOptions.spacing = 4;
     self.touchpadOpacityOptions = opacityOptions;
+    UILabel *sensitivityTitle = [self label:@"视角灵敏度" size:14.0 weight:UIFontWeightSemibold
+                                      color:NCLRColor(0.94, 0.94, 0.94, 1.0)];
+    sensitivityTitle.isAccessibilityElement = NO;
+    self.touchSensitivitySlider = [[UISlider alloc] init];
+    self.touchSensitivitySlider.minimumValue = 0.5f;
+    self.touchSensitivitySlider.maximumValue = 2.0f;
+    self.touchSensitivitySlider.accessibilityLabel = @"触控视角灵敏度";
+    self.touchSensitivitySlider.accessibilityIdentifier = @"nclr.touch.sensitivity";
+    self.touchSensitivitySlider.minimumTrackTintColor = NCLRColor(0.95, 0.95, 0.95, 1.0);
+    [self.touchSensitivitySlider addTarget:self action:@selector(touchSensitivityChanged:)
+                          forControlEvents:UIControlEventValueChanged];
+    [self.touchSensitivitySlider addTarget:self action:@selector(commitTouchSensitivity:)
+                          forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+    [self.touchSensitivitySlider.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    self.touchSensitivityValue = [self label:@"100%" size:11.0 weight:UIFontWeightSemibold
+                                       color:NCLRColor(0.95, 0.95, 0.95, 1.0)];
+    self.touchSensitivityValue.textAlignment = NSTextAlignmentRight;
+    [self.touchSensitivityValue.widthAnchor constraintEqualToConstant:48.0].active = YES;
+    UIStackView *sensitivityRow = [[UIStackView alloc] initWithArrangedSubviews:@[
+        self.touchSensitivitySlider, self.touchSensitivityValue
+    ]];
+    sensitivityRow.axis = UILayoutConstraintAxisHorizontal;
+    sensitivityRow.spacing = 10.0;
+    sensitivityRow.alignment = UIStackViewAlignmentCenter;
+    UILabel *sensitivityHint = [self label:@"拖动场景时的视角转速，可调 50%～200%；100% 为默认，调低更便于精细瞄准。"
+                                      size:11.0 weight:UIFontWeightRegular
+                                     color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
+    sensitivityHint.numberOfLines = 0;
+    UIStackView *sensitivityOptions = [[UIStackView alloc] initWithArrangedSubviews:@[
+        sensitivityTitle, sensitivityRow, sensitivityHint
+    ]];
+    sensitivityOptions.axis = UILayoutConstraintAxisVertical;
+    sensitivityOptions.spacing = 4;
+    self.sensitivityOptions = sensitivityOptions;
+    [self.controllerOptions addArrangedSubview:sensitivityOptions];
     self.previewSceneControl = [self selectorWithItems:NCLRTouchpadSceneTitles()
                                                  label:@"预览场景" action:@selector(previewSceneChanged)];
     self.previewSceneControl.selectedSegmentIndex = 0;
@@ -5847,6 +5887,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 
 - (void)loadController:(NSString *)name {
     if (self.touchpad && ![self saveTouchpadOpacity:NO]) return;
+    if (![self saveTouchSensitivity:NO]) return;
     self.controllerName = name;
     BOOL isTouchpad = [name isEqualToString:@"touchpad"];
     if (isTouchpad) {
@@ -5857,24 +5898,91 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     }
     self.controllerControl.selectedSegmentIndex = isTouchpad ? 0 : 1;
     if (isTouchpad && self.modeOptions.superview == nil) {
-        [self.controllerOptions addArrangedSubview:self.modeOptions];
+        // Keep the controller choices, movement options and sensitivity
+        // together in the left card, above the slider.
+        NSUInteger index = [self.controllerOptions.arrangedSubviews indexOfObject:self.sensitivityOptions];
+        if (index == NSNotFound) index = self.controllerOptions.arrangedSubviews.count;
+        [self.controllerOptions insertArrangedSubview:self.modeOptions atIndex:index];
     } else if (!isTouchpad) {
         [self.modeOptions removeFromSuperview];
     }
+    [self syncTouchSensitivity];
     [self updatePreview];
 }
 
 - (void)syncTouchpadOpacity {
-    CGFloat opacity = self.touchpad ? self.touchpad.opacity : 1.0;
+    self.savedOpacityScene = [self currentPreviewScene];
+    CGFloat opacity = self.touchpad ? [self.touchpad opacityForScene:self.savedOpacityScene] : 1.0;
+    self.savedSceneOpacity = opacity;
     self.touchpadOpacitySlider.value = opacity;
-    self.touchpadOpacityValue.text = [NSString stringWithFormat:@"%.0f%%", opacity * 100.0];
+    self.touchpadOpacitySlider.accessibilityValue = [NSString stringWithFormat:@"%.0f%%", opacity * 100.0];
+    self.touchpadOpacityValue.text = self.touchpadOpacitySlider.accessibilityValue;
     self.touchpadOpacityOptions.hidden = self.touchpad == nil;
+}
+
+- (CGFloat)currentTouchSensitivity {
+    if (self.touchpad) return self.touchpad.sensitivity;
+    if ([self.controllerName isEqualToString:@"keypad"]) return NCLRKeymap.shared.sensitivity;
+    return 1.0;
+}
+
+- (void)syncTouchSensitivity {
+    CGFloat sensitivity = [self currentTouchSensitivity];
+    self.savedTouchSensitivity = sensitivity;
+    self.touchSensitivitySlider.value = sensitivity;
+    self.touchSensitivitySlider.accessibilityValue = [NSString stringWithFormat:@"%.0f%%", sensitivity * 100.0];
+    self.touchSensitivityValue.text = self.touchSensitivitySlider.accessibilityValue;
+    self.sensitivityOptions.hidden = self.controllerName.length == 0;
+}
+
+- (void)touchSensitivityChanged:(UISlider *)sender {
+    if (self.touchpad) {
+        self.touchpad.sensitivity = sender.value;
+    } else if ([self.controllerName isEqualToString:@"keypad"]) {
+        NCLRKeymap.shared.sensitivity = sender.value;
+    } else {
+        return;
+    }
+    CGFloat sensitivity = [self currentTouchSensitivity];
+    self.touchSensitivityValue.text = [NSString stringWithFormat:@"%.0f%%", sensitivity * 100.0];
+    sender.accessibilityValue = self.touchSensitivityValue.text;
+}
+
+- (BOOL)saveTouchSensitivity:(BOOL)showError {
+    if (self.controllerName.length == 0) return YES;
+    if (fabs([self currentTouchSensitivity] - self.savedTouchSensitivity) < 0.0001) return YES;
+    NSError *error = nil;
+    BOOL saved;
+    if (self.touchpad) {
+        saved = [self.touchpad saveWithError:&error];
+        if (!saved) self.touchpad.sensitivity = self.savedTouchSensitivity;
+    } else {
+        saved = [NCLRKeymap.shared saveWithError:&error];
+        if (!saved) {
+            NCLRKeymap.shared.sensitivity = self.savedTouchSensitivity;
+            [NCLRKeymap.shared load];
+        }
+    }
+    if (!saved) {
+        [self syncTouchSensitivity];
+        if (showError) [self showTouchError:error];
+        return NO;
+    }
+    self.savedTouchSensitivity = [self currentTouchSensitivity];
+    return YES;
+}
+
+- (void)commitTouchSensitivity:(UISlider *)sender {
+    [self saveTouchSensitivity:YES];
 }
 
 - (void)touchpadOpacityChanged:(UISlider *)sender {
     if (!self.touchpad) return;
-    self.touchpad.opacity = sender.value;
-    self.touchpadOpacityValue.text = [NSString stringWithFormat:@"%.0f%%", self.touchpad.opacity * 100.0];
+    NSString *scene = [self currentPreviewScene];
+    [self.touchpad setOpacity:sender.value forScene:scene];
+    CGFloat opacity = [self.touchpad opacityForScene:scene];
+    self.touchpadOpacityValue.text = [NSString stringWithFormat:@"%.0f%%", opacity * 100.0];
+    sender.accessibilityValue = self.touchpadOpacityValue.text;
     // The canvas observes NCLRTouchpadChanged; redraw at once instead of
     // waiting for the view to be rebuilt.
     [self.layoutPreview setNeedsDisplay];
@@ -5882,16 +5990,17 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 
 - (BOOL)saveTouchpadOpacity:(BOOL)showError {
     if (!self.touchpad) return YES;
-    if (fabs(self.touchpad.opacity - self.savedTouchpadOpacity) < 0.0001) return YES;
+    NSString *scene = self.savedOpacityScene ?: [self currentPreviewScene];
+    if (fabs([self.touchpad opacityForScene:scene] - self.savedSceneOpacity) < 0.0001) return YES;
     NSError *error = nil;
     if (![self.touchpad saveWithError:&error]) {
-        self.touchpad.opacity = self.savedTouchpadOpacity;
+        [self.touchpad setOpacity:self.savedSceneOpacity forScene:scene];
         [self syncTouchpadOpacity];
         [self.layoutPreview setNeedsDisplay];
         if (showError) [self showTouchError:error];
         return NO;
     }
-    self.savedTouchpadOpacity = self.touchpad.opacity;
+    self.savedSceneOpacity = [self.touchpad opacityForScene:scene];
     return YES;
 }
 
@@ -5902,11 +6011,27 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     [self saveTouchpadOpacity:NO];
+    [self saveTouchSensitivity:NO];
 }
 
 - (void)previewSceneChanged {
-    [self saveTouchpadOpacity:YES];
+    if (![self saveTouchpadOpacity:YES]) {
+        self.previewSceneControl.selectedSegmentIndex = [self indexForOpacityScene:self.savedOpacityScene];
+        [self syncTouchpadOpacity];
+        return;
+    }
     [self updatePreview];
+}
+
+- (NSString *)currentPreviewScene {
+    NSArray<NSString *> *scenes = NCLRTouchpadSceneIdentifiers();
+    NSInteger index = self.previewSceneControl.selectedSegmentIndex;
+    return index >= 0 && index < (NSInteger)scenes.count ? scenes[index] : scenes.firstObject;
+}
+
+- (NSInteger)indexForOpacityScene:(NSString *)scene {
+    NSUInteger index = [NCLRTouchpadSceneIdentifiers() indexOfObject:scene ?: @""];
+    return index == NSNotFound ? 0 : (NSInteger)index;
 }
 
 - (void)updatePreview {
@@ -5916,7 +6041,6 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     if (self.touchpad) {
         self.movementControl.selectedSegmentIndex = [self.touchpad.movement isEqualToString:@"joystick"] ? 0 : 1;
         self.interactionControl.selectedSegmentIndex = [self.touchpad.interaction isEqualToString:@"crosshair"] ? 0 : 1;
-        self.savedTouchpadOpacity = self.touchpad.opacity;
         [self syncTouchpadOpacity];
         preview = NCLRTouchpadPreview(self.touchpad, self.previewSceneControl.selectedSegmentIndex);
     } else {

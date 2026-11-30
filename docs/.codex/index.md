@@ -11,7 +11,7 @@ Last reviewed 2026-11-30
 - 侧边栏使用 `ios/NCLRSidebar.swift`，通过 `ios/NCLRSidebar.h` 接入根控制器。混合编译和运行库打包由 `scripts/ios-swift-support.sh` 处理。
 - 独立旧版启动器使用 `ios/main_launcher_only.m`，由 `ios/build-launcher.sh` 构建。
 - 发布前运行 `scripts/check-launcher-source.sh`，产物生成后运行 `scripts/verify-launcher-ipa.sh`。
-- `scripts/prepare-horizon.sh` 依次应用基础 iOS、Mod 触控钩子、基岩版触控、touchpad 布局、键鼠模式、透明度、菜单和输入模式切换补丁。触控专项测试使用 `cargo test -p horizon-client-render --lib touch:: --profile fast -- --skip touch::draw::tests`。
+- `scripts/prepare-horizon.sh` 在基础 iOS 补丁之上按依赖顺序应用触控补丁，包含 touchpad 疾跑触发模式、菜单 Esc 双态图与视角灵敏度。触控专项测试使用 `cargo test -p horizon-client-render --lib touch:: --profile fast -- --skip touch::draw::tests`。
 - 打包使用应用了当前触控补丁的 `libhorizon_ios.a`，让游戏端读取启动器写入的布局。
 
 ## WASM 标准库

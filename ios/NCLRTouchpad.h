@@ -6,8 +6,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, copy) NSString *movement;
 @property (nonatomic, copy) NSString *interaction;
-/// The whole touchpad's opacity, multiplied by each control's opacity.
-@property (nonatomic, assign) CGFloat opacity;
+/// Camera turn speed for look drags: 100% is the stock speed, 200% turns twice as far.
+@property (nonatomic, assign) CGFloat sensitivity;
+/// The selected scene's opacity, multiplied by each control's opacity.
+- (CGFloat)opacityForScene:(NSString *)scene;
+- (void)setOpacity:(CGFloat)opacity forScene:(NSString *)scene;
 
 - (instancetype)initWithDocumentsDirectory:(NSString *)documentsDirectory NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
@@ -17,6 +20,7 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 NSArray<NSString *> *NCLRTouchpadSceneTitles(void);
+NSArray<NSString *> *NCLRTouchpadSceneIdentifiers(void);
 UIView *NCLRTouchpadPreview(NCLRTouchpadProfile *profile, NSUInteger sceneIndex);
 
 @interface NCLRTouchpadEditorController : UIViewController
