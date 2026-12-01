@@ -888,10 +888,72 @@ index 201ac3b..f225bdc 100644
          let saved_stem = horizon_client::save::world_gen_settings(world_root)
              .and_then(|s| s.get("dimensions")?.get(dim.id()).cloned())
 diff --git a/crates/horizon-client/src/mobs.rs b/crates/horizon-client/src/mobs.rs
-index bac3a5d..d412225 100644
+index bac3a5d..290afb8 100644
 --- a/crates/horizon-client/src/mobs.rs
 +++ b/crates/horizon-client/src/mobs.rs
-@@ -462,7 +462,7 @@ impl MobTypes {
+@@ -206,6 +206,61 @@ pub use flags::Flags;
+ #[cfg(test)]
+ mod powder_snow_move_tests;
+ 
++#[derive(Clone, Debug, serde::Deserialize, Default)]
++/// A content entity's procedural animation: rotations added to named model
++/// parts from the entity's age (NclRf private train, `entity_type.animation`).
++pub struct ContentAnimation {
++    #[serde(default)]
++    pub parts: Vec<ContentPartAnimation>,
++}
++
++#[derive(Clone, Debug, serde::Deserialize)]
++/// One part family of a [`ContentAnimation`]: every part whose name is `name`
++/// or starts with `prefix` gets `base + amplitude * sin(time * frequency +
++/// index * phase_step)` on `axis` (radians).
++pub struct ContentPartAnimation {
++    #[serde(default)]
++    pub prefix: Option<String>,
++    #[serde(default)]
++    pub name: Option<String>,
++    /// `"x"`, `"y"` or `"z"`.
++    #[serde(default = "default_anim_axis")]
++    pub axis: String,
++    #[serde(default)]
++    pub amplitude: f32,
++    #[serde(default)]
++    pub base: f32,
++    /// Radians per tick.
++    #[serde(default)]
++    pub frequency: f32,
++    /// Extra phase per numeric suffix of the part name (tentacle_0, _1, ...).
++    #[serde(default)]
++    pub phase_step: f32,
++    /// Constant phase offset (radians), e.g. `cos` as `sin(x + PI/2)`.
++    #[serde(default)]
++    pub phase: f32,
++    /// Drive the sine from the walk animation position instead of the age.
++    #[serde(default)]
++    pub use_walk: bool,
++}
++
++fn default_anim_axis() -> String {
++    "x".to_owned()
++}
++
++/// Content procedural animations by entity type id, registered as the content
++/// types load (`entity_type.animation`); the renderer asks for one by id.
++static CONTENT_ANIMATIONS: std::sync::OnceLock<
++    std::sync::Mutex<HashMap<String, Arc<ContentAnimation>>>,
++> = std::sync::OnceLock::new();
++
++/// The content animation of entity type `id`, when it has one.
++pub fn content_animation(id: &str) -> Option<Arc<ContentAnimation>> {
++    CONTENT_ANIMATIONS
++        .get()
++        .and_then(|table| table.lock().ok()?.get(id).cloned())
++}
++
+ #[derive(Clone, Debug)]
+ pub struct MobType {
+     /// Resolved content renderer shadow; vanilla uses its normal table.
+@@ -462,7 +517,7 @@ impl MobTypes {
              if t.is_null() {
                  continue;
              }
@@ -900,7 +962,23 @@ index bac3a5d..d412225 100644
              let model = models
                  .as_ref()
                  .and_then(|models| models.value().get(&model_key));
-@@ -541,7 +541,10 @@ impl MobTypes {
+@@ -494,6 +549,15 @@ impl MobTypes {
+                 .is_some_and(|members| members.contains(&id));
+             let passenger_attachments =
+                 riders::parse_passenger_attachments(&t["passenger_attachments"]);
++            if let Some(value) = t.get("animation")
++                && let Ok(anim) = serde_json::from_value::<ContentAnimation>(value.clone())
++            {
++                CONTENT_ANIMATIONS
++                    .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
++                    .lock()
++                    .unwrap_or_else(|e| e.into_inner())
++                    .insert(id.clone(), Arc::new(anim));
++            }
+             out.insert(
+                 id.clone(),
+                 MobType {
+@@ -541,7 +605,10 @@ impl MobTypes {
                          },
                      ),
                      layers,
@@ -912,7 +990,7 @@ index bac3a5d..d412225 100644
                      brain: def.brain(),
                      anim: def.anim,
                      sounds: def.sounds,
-@@ -4900,6 +4903,25 @@ impl EntityModelDocument {
+@@ -4900,6 +4967,25 @@ impl EntityModelDocument {
          self.0.get(key).map(|m| Part::parse("root", m))
      }
  
@@ -938,6 +1016,82 @@ index bac3a5d..d412225 100644
      pub fn keys(&self) -> impl Iterator<Item = &str> {
          self.0
              .as_object()
+diff --git a/crates/horizon-client/src/mobs/anim.rs b/crates/horizon-client/src/mobs/anim.rs
+index 1b0eb18..d47ac5c 100644
+--- a/crates/horizon-client/src/mobs/anim.rs
++++ b/crates/horizon-client/src/mobs/anim.rs
+@@ -885,12 +885,65 @@ pub fn setup(
+     p: &mut Poses,
+     w_anims: &HashMap<String, super::keyframes::Animation>,
+ ) {
+-    let Some(over) = &m.emote else {
+-        return vanilla_setup(m, s, p, w_anims);
+-    };
+-    let rest = BODY_PARTS.map(|b| p.has(b).then(|| *p.get(b)));
+-    vanilla_setup(m, s, p, w_anims);
+-    body_pose(&**over, s.age, rest, p);
++    match &m.emote {
++        Some(over) => {
++            let rest = BODY_PARTS.map(|b| p.has(b).then(|| *p.get(b)));
++            vanilla_setup(m, s, p, w_anims);
++            body_pose(&**over, s.age, rest, p);
++        }
++        None => vanilla_setup(m, s, p, w_anims),
++    }
++    if let Some(anim) = crate::mobs::content_animation(&m.kind.id) {
++        content_animation(m, s, p, &anim);
++    }
++}
++
++/// The original content renderer's `setupAnim` for parts the vanilla animation
++/// never touches (tentacles, extra necks, capes): sine sway keyed by part name.
++fn content_animation(
++    m: &Mob,
++    s: &State,
++    p: &mut Poses,
++    anim: &super::ContentAnimation,
++) {
++    fn trailing_index(name: &str) -> f32 {
++        let digits: String = name
++            .chars()
++            .rev()
++            .take_while(char::is_ascii_digit)
++            .collect::<String>()
++            .chars()
++            .rev()
++            .collect();
++        digits.parse().unwrap_or(0.0)
++    }
++    fn walk(part: &Part, anim: &super::ContentAnimation, age: f32, walk_pos: f32, p: &mut Poses) {
++        for rule in &anim.parts {
++            let matches = rule.name.as_deref().is_some_and(|name| name == part.name)
++                || rule
++                    .prefix
++                    .as_deref()
++                    .is_some_and(|prefix| part.name.starts_with(prefix));
++            if !matches {
++                continue;
++            }
++            let index = trailing_index(&part.name);
++            let time = if rule.use_walk { walk_pos } else { age };
++            let value = rule.base
++                + rule.amplitude
++                    * (time * rule.frequency + index * rule.phase_step + rule.phase).sin();
++            let axis = match rule.axis.as_str() {
++                "y" => 1,
++                "z" => 2,
++                _ => 0,
++            };
++            p.get(&part.name)[3 + axis] = value;
++        }
++        for child in &part.children {
++            walk(child, anim, age, walk_pos, p);
++        }
++    }
++    walk(&m.kind.model, anim, s.age, m.limb_position, p);
+ }
+ 
+ /// Poses the parts `rest` names (those the model has; at rest) as `over` has them at `age`.
 diff --git a/crates/horizon-client/src/mod_content.rs b/crates/horizon-client/src/mod_content.rs
 index 81990c8..f2c129b 100644
 --- a/crates/horizon-client/src/mod_content.rs
@@ -987,15 +1141,18 @@ index 81990c8..f2c129b 100644
              if !components && let Some(block) = &i.block {
                  map.set(
 diff --git a/crates/horizon-client/src/mod_content/entity_sounds.rs b/crates/horizon-client/src/mod_content/entity_sounds.rs
-index a0be852..c1cfb32 100644
+index a0be852..5ee4243 100644
 --- a/crates/horizon-client/src/mod_content/entity_sounds.rs
 +++ b/crates/horizon-client/src/mod_content/entity_sounds.rs
-@@ -42,6 +42,15 @@ pub(super) fn mod_entity_row(
+@@ -42,6 +42,18 @@ pub(super) fn mod_entity_row(
          }
      }
      fields.insert("template".into(), to_raw_value(&t.template).map_err(fail)?);
 +    if let Some(model) = &t.model {
 +        fields.insert("model".into(), to_raw_value(model).map_err(fail)?);
++    }
++    if let Some(animation) = &t.animation {
++        fields.insert("animation".into(), to_raw_value(animation).map_err(fail)?);
 +    }
 +    if t.fire_immune {
 +        fields.insert("fire_immune".into(), to_raw_value(&true).map_err(fail)?);
@@ -1227,10 +1384,10 @@ index 158b035..47a5adb 100644
  
  pub mod entity_sounds;
 diff --git a/crates/horizon-mod-package/src/content/entity_type.rs b/crates/horizon-mod-package/src/content/entity_type.rs
-index 60c910c..32bc05f 100644
+index 60c910c..aa9281e 100644
 --- a/crates/horizon-mod-package/src/content/entity_type.rs
 +++ b/crates/horizon-mod-package/src/content/entity_type.rs
-@@ -38,6 +38,20 @@ pub struct EntityType {
+@@ -38,6 +38,25 @@ pub struct EntityType {
      /// Omitted slots inherit the template selection.
      #[serde(default)]
      pub sounds: EntitySounds,
@@ -1239,6 +1396,11 @@ index 60c910c..32bc05f 100644
 +    /// Java models are converted to the game's baked Part table).
 +    #[serde(default)]
 +    pub model: Option<String>,
++    /// A data-driven `setupAnim` for the content model's extra parts: sine
++    /// sway of named part families with the entity's age (NclRf private
++    /// train). The renderer keys it by the entity type id.
++    #[serde(default)]
++    pub animation: Option<serde_json::Value>,
 +    /// Whether the type takes no fire damage and does not burn in daylight
 +    /// (the original's undead bosses, drawn from a skeleton template).
 +    #[serde(default)]
