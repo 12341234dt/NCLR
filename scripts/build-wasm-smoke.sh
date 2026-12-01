@@ -42,7 +42,7 @@ path.write_text(path.read_text().replace(
 ))
 PY
 
-(cd "$STAGE" && CARGO_NET_OFFLINE=true "$TOOL" horizon-mod build --wasm)
+(cd "$STAGE" && "$TOOL" horizon-mod build --wasm)
 cp "$STAGE/target/horizon-mod/wasm_smoke.hmod" "$OUTPUT"
 
 python3 - "$STAGE/horizon-mod.toml" "$PROJECT/horizon-mod.toml" <<'PY'
