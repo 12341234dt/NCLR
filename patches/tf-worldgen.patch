@@ -557,6 +557,91 @@ index 9d8f9e2..fcd3ff0 100644
                  && let Some(arrow) = game
                      .projectile_slot("minecraft:bow")
                      .and_then(|slot| game.stack_in(slot).map(|s| s.item.clone()))
+diff --git a/crates/horizon-client/src/game/items/potions.rs b/crates/horizon-client/src/game/items/potions.rs
+index d9e0622..e8d7705 100644
+--- a/crates/horizon-client/src/game/items/potions.rs
++++ b/crates/horizon-client/src/game/items/potions.rs
+@@ -745,23 +745,49 @@ pub(super) fn collect_dragon_breath(
+ }
+ 
+ impl Game<'_> {
++    /// The vanilla potion item a stack behaves as: its own id for a vanilla
++    /// item, else the template its content item copies (a mod's potion item
++    /// uses the potion's id-keyed use and finish behaviour).
++    pub(super) fn potion_kind(&self, stack: &ItemStack) -> Option<&'static str> {
++        match &*stack.item {
++            "minecraft:potion" => return Some("minecraft:potion"),
++            "minecraft:ominous_bottle" => return Some("minecraft:ominous_bottle"),
++            "minecraft:splash_potion" => return Some("minecraft:splash_potion"),
++            "minecraft:lingering_potion" => return Some("minecraft:lingering_potion"),
++            "minecraft:experience_bottle" => return Some("minecraft:experience_bottle"),
++            "minecraft:glass_bottle" => return Some("minecraft:glass_bottle"),
++            _ => {}
++        }
++        match self.res.items().get(&stack.item)?.template.as_deref()? {
++            "minecraft:potion" => Some("minecraft:potion"),
++            "minecraft:ominous_bottle" => Some("minecraft:ominous_bottle"),
++            "minecraft:splash_potion" => Some("minecraft:splash_potion"),
++            "minecraft:lingering_potion" => Some("minecraft:lingering_potion"),
++            "minecraft:experience_bottle" => Some("minecraft:experience_bottle"),
++            "minecraft:glass_bottle" => Some("minecraft:glass_bottle"),
++            _ => None,
++        }
++    }
++
+     /// Right-click with a potion, splash/lingering potion or glass bottle.
+     pub(super) fn use_potion_item(&mut self, stack: &ItemStack) -> horizon_client::Result<bool> {
+-        match &*stack.item {
+-            "minecraft:potion" | "minecraft:ominous_bottle" => {
++        match self.potion_kind(stack) {
++            Some("minecraft:potion") | Some("minecraft:ominous_bottle") => {
+                 self.start_using_item();
+                 Ok(true)
+             }
+-            "minecraft:splash_potion"
+-            | "minecraft:lingering_potion"
+-            | "minecraft:experience_bottle" => {
++            Some("minecraft:splash_potion")
++            | Some("minecraft:lingering_potion")
++            | Some("minecraft:experience_bottle") => {
+                 let Some(eye) = self.eye_position() else {
+                     return Ok(true);
+                 };
+                 let pitch = 0.4 / (self.world.random.next_float() * 0.4 + 0.8);
+-                let (sound, power) = match &*stack.item {
+-                    "minecraft:splash_potion" => ("minecraft:entity.splash_potion.throw", 0.5),
+-                    "minecraft:experience_bottle" => {
++                let (sound, power) = match self.potion_kind(stack) {
++                    Some("minecraft:splash_potion") => {
++                        ("minecraft:entity.splash_potion.throw", 0.5)
++                    }
++                    Some("minecraft:experience_bottle") => {
+                         ("minecraft:entity.experience_bottle.throw", 0.7)
+                     }
+                     _ => ("minecraft:entity.lingering_potion.throw", 0.5),
+@@ -788,7 +814,7 @@ impl Game<'_> {
+                 self.consume_held();
+                 Ok(true)
+             }
+-            "minecraft:glass_bottle" => {
++            Some("minecraft:glass_bottle") => {
+                 // `BottleItem.use`: before the water check, it looks for a living
+                 // AreaEffectCloud owned by an EnderDragon within the player's box
+                 // grown by 2. If one is found, it shrinks the cloud's radius by 0.5,
+@@ -955,8 +981,11 @@ impl Game<'_> {
+     /// `PotionItem.finishUsingItem` (and `OminousBottleItem`'s) of `stack` in
+     /// `slot`, the use complete: false for anything else.
+     pub(super) fn finish_drinking(&mut self, slot: usize, stack: &ItemStack) -> bool {
+-        let ominous = &*stack.item == "minecraft:ominous_bottle";
+-        if &*stack.item != "minecraft:potion" && !ominous {
++        let Some(kind) = self.potion_kind(stack) else {
++            return false;
++        };
++        let ominous = kind == "minecraft:ominous_bottle";
++        if kind != "minecraft:potion" && !ominous {
+             return false;
+         }
+         let eye = self.eye_position().unwrap_or_default();
 diff --git a/crates/horizon-client/src/game/items/use_hand.rs b/crates/horizon-client/src/game/items/use_hand.rs
 index 4533b28..e238079 100644
 --- a/crates/horizon-client/src/game/items/use_hand.rs
@@ -663,6 +748,27 @@ index f2d1f2d..59873ef 100644
          if self.screen == Screen::Options {
              self.ui.options.discard_draw();
          }
+diff --git a/crates/horizon-client/src/game/network/lan_actions/menus.rs b/crates/horizon-client/src/game/network/lan_actions/menus.rs
+index 1e35557..c24261d 100644
+--- a/crates/horizon-client/src/game/network/lan_actions/menus.rs
++++ b/crates/horizon-client/src/game/network/lan_actions/menus.rs
+@@ -121,7 +121,15 @@ impl Game<'_> {
+                 // (`Block.getDescriptionId`).
+                 let key = match horizon_client::containers::default_name_key(name) {
+                     Some(key) => key.to_owned(),
+-                    None if self.mod_menu_at(k).is_some() => {
++                    // A content chest block: the block entity is a chest even
++                    // though its id is not one of vanilla's chest ids (NclRf
++                    // private train, content block entity membership).
++                    None if self.mod_menu_at(k).is_some()
++                        || matches!(
++                            self.world.block_entities.get(&k),
++                            Some(BlockEntity::Chest(_))
++                        ) =>
++                    {
+                         format!("block.{}", name.replace(':', "."))
+                     }
+                     None => return MenuOpen::Refused,
 diff --git a/crates/horizon-client/src/game/network/remote/use_item.rs b/crates/horizon-client/src/game/network/remote/use_item.rs
 index 0d7b914..1757788 100644
 --- a/crates/horizon-client/src/game/network/remote/use_item.rs
