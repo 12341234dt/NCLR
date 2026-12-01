@@ -499,6 +499,22 @@ index 201ac3b..f225bdc 100644
          );
          let saved_stem = horizon_client::save::world_gen_settings(world_root)
              .and_then(|s| s.get("dimensions")?.get(dim.id()).cloned())
+diff --git a/crates/horizon-client/src/mobs.rs b/crates/horizon-client/src/mobs.rs
+index bac3a5d..d1deac5 100644
+--- a/crates/horizon-client/src/mobs.rs
++++ b/crates/horizon-client/src/mobs.rs
+@@ -541,7 +541,10 @@ impl MobTypes {
+                         },
+                     ),
+                     layers,
+-                    texture: def.texture.to_owned(),
++                    texture: t["texture"]
++                        .as_str()
++                        .map(str::to_owned)
++                        .unwrap_or_else(|| def.texture.to_owned()),
+                     brain: def.brain(),
+                     anim: def.anim,
+                     sounds: def.sounds,
 diff --git a/crates/horizon-client/src/mod_content.rs b/crates/horizon-client/src/mod_content.rs
 index 81990c8..3399f92 100644
 --- a/crates/horizon-client/src/mod_content.rs
