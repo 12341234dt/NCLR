@@ -994,10 +994,10 @@ index 201ac3b..f225bdc 100644
          let saved_stem = horizon_client::save::world_gen_settings(world_root)
              .and_then(|s| s.get("dimensions")?.get(dim.id()).cloned())
 diff --git a/crates/horizon-client/src/mobs.rs b/crates/horizon-client/src/mobs.rs
-index bac3a5d..b8b6e96 100644
+index bac3a5d..624dcaf 100644
 --- a/crates/horizon-client/src/mobs.rs
 +++ b/crates/horizon-client/src/mobs.rs
-@@ -206,6 +206,74 @@ pub use flags::Flags;
+@@ -206,6 +206,78 @@ pub use flags::Flags;
  #[cfg(test)]
  mod powder_snow_move_tests;
  
@@ -1037,6 +1037,10 @@ index bac3a5d..b8b6e96 100644
 +    /// Drive the sine from the walk animation position instead of the age.
 +    #[serde(default)]
 +    pub use_walk: bool,
++    /// Radians the part swings through while the mob is attacking: the
++    /// vanilla humanoid attack curve, applied on top of the sine.
++    #[serde(default)]
++    pub swing: f32,
 +}
 +
 +fn default_anim_axis() -> String {
@@ -1072,7 +1076,7 @@ index bac3a5d..b8b6e96 100644
  #[derive(Clone, Debug)]
  pub struct MobType {
      /// Resolved content renderer shadow; vanilla uses its normal table.
-@@ -462,7 +530,7 @@ impl MobTypes {
+@@ -462,7 +534,7 @@ impl MobTypes {
              if t.is_null() {
                  continue;
              }
@@ -1081,7 +1085,7 @@ index bac3a5d..b8b6e96 100644
              let model = models
                  .as_ref()
                  .and_then(|models| models.value().get(&model_key));
-@@ -494,6 +562,22 @@ impl MobTypes {
+@@ -494,6 +566,22 @@ impl MobTypes {
                  .is_some_and(|members| members.contains(&id));
              let passenger_attachments =
                  riders::parse_passenger_attachments(&t["passenger_attachments"]);
@@ -1104,7 +1108,7 @@ index bac3a5d..b8b6e96 100644
              out.insert(
                  id.clone(),
                  MobType {
-@@ -541,7 +625,10 @@ impl MobTypes {
+@@ -541,7 +629,10 @@ impl MobTypes {
                          },
                      ),
                      layers,
@@ -1116,7 +1120,7 @@ index bac3a5d..b8b6e96 100644
                      brain: def.brain(),
                      anim: def.anim,
                      sounds: def.sounds,
-@@ -4900,6 +4987,25 @@ impl EntityModelDocument {
+@@ -4900,6 +4991,25 @@ impl EntityModelDocument {
          self.0.get(key).map(|m| Part::parse("root", m))
      }
  
@@ -1143,10 +1147,10 @@ index bac3a5d..b8b6e96 100644
          self.0
              .as_object()
 diff --git a/crates/horizon-client/src/mobs/anim.rs b/crates/horizon-client/src/mobs/anim.rs
-index 1b0eb18..a5b90e3 100644
+index 1b0eb18..2d34dd5 100644
 --- a/crates/horizon-client/src/mobs/anim.rs
 +++ b/crates/horizon-client/src/mobs/anim.rs
-@@ -885,12 +885,87 @@ pub fn setup(
+@@ -885,12 +885,107 @@ pub fn setup(
      p: &mut Poses,
      w_anims: &HashMap<String, super::keyframes::Animation>,
  ) {
@@ -1207,7 +1211,14 @@ index 1b0eb18..a5b90e3 100644
 +            walk_legs(child, pos, speed, p);
 +        }
 +    }
-+    fn walk(part: &Part, anim: &super::ContentAnimation, age: f32, walk_pos: f32, p: &mut Poses) {
++    fn walk(
++        part: &Part,
++        anim: &super::ContentAnimation,
++        age: f32,
++        walk_pos: f32,
++        swing_in: f32,
++        p: &mut Poses,
++    ) {
 +        for rule in &anim.parts {
 +            let matches = rule.name.as_deref().is_some_and(|name| name == part.name)
 +                || rule
@@ -1219,9 +1230,22 @@ index 1b0eb18..a5b90e3 100644
 +            }
 +            let index = trailing_index(&part.name);
 +            let time = if rule.use_walk { walk_pos } else { age };
++            // `HumanoidModel.setupAttackAnimation`: while the mob is mid-swing
++            // the arm follows this curve; other parts may use it too (a
++            // hydra's necks dip as it bites).
++            let swing = if rule.swing != 0.0 && swing_in > 0.0 {
++                let f = 1.0 - swing_in;
++                let f = f * f;
++                let f = f * f;
++                let f = 1.0 - f;
++                rule.swing * f * (swing_in * PI).sin()
++            } else {
++                0.0
++            };
 +            let value = rule.base
 +                + rule.amplitude
-+                    * (time * rule.frequency + index * rule.phase_step + rule.phase).sin();
++                    * (time * rule.frequency + index * rule.phase_step + rule.phase).sin()
++                - swing;
 +            let axis = match rule.axis.as_str() {
 +                "y" => 1,
 +                "z" => 2,
@@ -1230,13 +1254,13 @@ index 1b0eb18..a5b90e3 100644
 +            p.get(&part.name)[3 + axis] = value;
 +        }
 +        for child in &part.children {
-+            walk(child, anim, age, walk_pos, p);
++            walk(child, anim, age, walk_pos, swing_in, p);
 +        }
 +    }
 +    if crate::mobs::is_content_model(&m.kind.id) {
 +        walk_legs(&m.kind.model, s.pos, s.speed, p);
 +    }
-+    walk(&m.kind.model, anim, s.age, m.limb_position, p);
++    walk(&m.kind.model, anim, s.age, m.limb_position, s.swing, p);
  }
  
  /// Poses the parts `rest` names (those the model has; at rest) as `over` has them at `age`.
