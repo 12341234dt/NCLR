@@ -1037,10 +1037,10 @@ index bac3a5d..b8b6e96 100644
          self.0
              .as_object()
 diff --git a/crates/horizon-client/src/mobs/anim.rs b/crates/horizon-client/src/mobs/anim.rs
-index 1b0eb18..d47ac5c 100644
+index 1b0eb18..a5b90e3 100644
 --- a/crates/horizon-client/src/mobs/anim.rs
 +++ b/crates/horizon-client/src/mobs/anim.rs
-@@ -885,12 +885,65 @@ pub fn setup(
+@@ -885,12 +885,87 @@ pub fn setup(
      p: &mut Poses,
      w_anims: &HashMap<String, super::keyframes::Animation>,
  ) {
@@ -1082,6 +1082,25 @@ index 1b0eb18..d47ac5c 100644
 +            .collect();
 +        digits.parse().unwrap_or(0.0)
 +    }
++    // Every content model's legs walk like the vanilla QuadrupedModel /
++    // AnimalModel legs: a swing from the walk position scaled by the walk
++    // speed, right legs opposite left legs. Explicit rules below may override.
++    fn walk_legs(part: &Part, pos: f32, speed: f32, p: &mut Poses) {
++        let name = part.name.to_ascii_lowercase();
++        if name.contains("leg") {
++            let phase = if name.contains("right") {
++                0.0
++            } else if name.contains("left") {
++                std::f32::consts::PI
++            } else {
++                0.0
++            };
++            p.get(&part.name)[3] = (pos * 0.6662 + phase).cos() * 1.4 * speed.min(1.0);
++        }
++        for child in &part.children {
++            walk_legs(child, pos, speed, p);
++        }
++    }
 +    fn walk(part: &Part, anim: &super::ContentAnimation, age: f32, walk_pos: f32, p: &mut Poses) {
 +        for rule in &anim.parts {
 +            let matches = rule.name.as_deref().is_some_and(|name| name == part.name)
@@ -1107,6 +1126,9 @@ index 1b0eb18..d47ac5c 100644
 +        for child in &part.children {
 +            walk(child, anim, age, walk_pos, p);
 +        }
++    }
++    if crate::mobs::is_content_model(&m.kind.id) {
++        walk_legs(&m.kind.model, s.pos, s.speed, p);
 +    }
 +    walk(&m.kind.model, anim, s.age, m.limb_position, p);
  }
