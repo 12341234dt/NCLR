@@ -1,5 +1,5 @@
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 55bd735..eb69d36 100644
+index 55bd735..f50135d 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -269,6 +269,12 @@ enum Screen {
@@ -46,19 +46,7 @@ index 55bd735..eb69d36 100644
          if self.agent.hold_server {
              return Ok(());
          }
-@@ -5205,6 +5221,11 @@ impl Game<'_> {
-         // The mod layers above the last vanilla layer drawn.
-         self.draw_mod_gui_layers(None, &mut batch);
-         self.hud_layer_next = None;
-+        // A map held up in front of the camera draws over the HUD, as the
-+        // original's magic map does (NclRf private train).
-+        if self.screen == Screen::Playing {
-+            self.draw_held_map(&mut batch);
-+        }
-         // Screen.extractBlurredBackground blurs the world and HUD, while the
-         // screen's background, widgets, toasts and debug overlay stay sharp.
-         batch.blur_at = batch.vertices.len() as u32;
-@@ -5289,6 +5310,7 @@ impl Game<'_> {
+@@ -5289,6 +5305,7 @@ impl Game<'_> {
                  self.draw_pad_menu_guide(&mut batch, from);
              }
              Screen::Chat => self.draw_chat_screen(&mut batch),
@@ -66,7 +54,7 @@ index 55bd735..eb69d36 100644
              Screen::Playing | Screen::Options | Screen::Win => {}
          }
          // ScreenEvent.Render.Post: the open screen has drawn itself and its
-@@ -10716,6 +10738,8 @@ impl<'a> Game<'a> {
+@@ -10716,6 +10733,8 @@ impl<'a> Game<'a> {
              gpu_passes: false,
              gpu_pass_detail: false,
              screen: Screen::Playing,
@@ -75,7 +63,7 @@ index 55bd735..eb69d36 100644
              screen_state: screen_build::ScreenState::default(),
              window: None,
              resize_state: None,
-@@ -11333,8 +11357,14 @@ pub(crate) fn run_with(
+@@ -11333,8 +11352,14 @@ pub(crate) fn run_with(
      crate::game::part_admission::admit_parts(mod_api::__private::mods())?;
      // The structure types those mods registered, handed to the engine before
      // any world opens, as its StructureRegistry reads them.
@@ -215,6 +203,23 @@ index 45501d0..c728062 100644
          Screen::Chat
          | Screen::Options
          | Screen::WorldOptions
+diff --git a/crates/horizon-client/src/game/interface/frame_geometry.rs b/crates/horizon-client/src/game/interface/frame_geometry.rs
+index bcb5237..683f02c 100644
+--- a/crates/horizon-client/src/game/interface/frame_geometry.rs
++++ b/crates/horizon-client/src/game/interface/frame_geometry.rs
+@@ -332,7 +332,11 @@ impl Game<'_> {
+                 continue;
+             };
+             let item_id = self.rendered_item_id(&stack.item);
+-            if let Some(id) = maps::map_id(&stack) {
++            // NclRf private train: a content item's map id is a default
++            // component, so a stack's own data has none; the item table does.
++            let held_map_id = maps::map_id(&stack)
++                .or_else(|| self.items().get(&stack.item).and_then(|info| info.map_id));
++            if let Some(id) = held_map_id {
+                 use horizon_client::first_person::{MapHold, map_arm_poses, one_handed_map_pose};
+                 let hold = MapHold::of(hand, off_hand_empty);
+                 // renderOneHandedMap and renderTwoHandedMap: the arms under
 diff --git a/crates/horizon-client/src/game/interface/map_screen.rs b/crates/horizon-client/src/game/interface/map_screen.rs
 new file mode 100644
 index 0000000..5f97dae
@@ -422,10 +427,10 @@ index 1d400d8..dea82d2 100644
              // credits alone blur. Game::menu_blur knows which one rolls.
              Self::Win => false,
 diff --git a/crates/horizon-client/src/game/items/item_actions.rs b/crates/horizon-client/src/game/items/item_actions.rs
-index c43e34e..fe207dc 100644
+index c43e34e..6d31dbe 100644
 --- a/crates/horizon-client/src/game/items/item_actions.rs
 +++ b/crates/horizon-client/src/game/items/item_actions.rs
-@@ -70,6 +70,21 @@ impl Game<'_> {
+@@ -70,6 +70,17 @@ impl Game<'_> {
                  return Ok(Some(hand));
              }
              if self.with_hand(hand, |game| game.use_hand(block_hit.as_ref()))? {
@@ -438,11 +443,7 @@ index c43e34e..fe207dc 100644
 +                    .and_then(|stack| stack.data().and_then(|data| data.map_id))
 +                {
 +                    self.map_item = self.held().map(|stack| stack.item.to_string());
-+                    let item = self
-+                        .held()
-+                        .map(|stack| stack.item.to_string())
-+                        .unwrap_or_default();
-+                    self.show_held_map(id, item);
++                    self.set_screen(crate::game::Screen::Map { id });
 +                }
                  return Ok(Some(hand));
              }
@@ -624,22 +625,19 @@ index f2d1f2d..59873ef 100644
              self.ui.options.discard_draw();
          }
 diff --git a/crates/horizon-client/src/game/network/remote/use_item.rs b/crates/horizon-client/src/game/network/remote/use_item.rs
-index 0d7b914..2b3a24f 100644
+index 0d7b914..1757788 100644
 --- a/crates/horizon-client/src/game/network/remote/use_item.rs
 +++ b/crates/horizon-client/src/game/network/remote/use_item.rs
-@@ -22,6 +22,17 @@ impl Game<'_> {
+@@ -22,6 +22,14 @@ impl Game<'_> {
              yaw: self.yaw,
              pitch: self.pitch,
          }));
-+        // NclRf private train: a filled map held up opens the map screen
-+        // (vanilla's MapScreen, which the engine lacked). The packet above
-+        // makes the server send the picture; a content mod's magic map binds
-+        // it with `minecraft:map_id`.
-+        if let Some(map_id) = held.data().and_then(|data| data.map_id).or_else(|| {
-+            self.items().get(&held.item).and_then(|info| info.map_id)
-+        }) {
++        // NclRf private train: a content item's map id is a default component.
++        // A stack's own map id (vanilla)`filled_map`) opens the map screen; a
++        // content map draws held in the hand by the vanilla held-map code.
++        if let Some(map_id) = held.data().and_then(|data| data.map_id) {
 +            self.map_item = Some(held.item.to_string());
-+            self.show_held_map(map_id, held.item.to_string());
++            self.set_screen(crate::game::Screen::Map { id: map_id });
 +            return true;
 +        }
          let Some(info) = self.items().get(&held.item).cloned() else {
