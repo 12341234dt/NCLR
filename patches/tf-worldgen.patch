@@ -888,10 +888,10 @@ index 201ac3b..f225bdc 100644
          let saved_stem = horizon_client::save::world_gen_settings(world_root)
              .and_then(|s| s.get("dimensions")?.get(dim.id()).cloned())
 diff --git a/crates/horizon-client/src/mobs.rs b/crates/horizon-client/src/mobs.rs
-index bac3a5d..290afb8 100644
+index bac3a5d..b8b6e96 100644
 --- a/crates/horizon-client/src/mobs.rs
 +++ b/crates/horizon-client/src/mobs.rs
-@@ -206,6 +206,61 @@ pub use flags::Flags;
+@@ -206,6 +206,74 @@ pub use flags::Flags;
  #[cfg(test)]
  mod powder_snow_move_tests;
  
@@ -943,6 +943,19 @@ index bac3a5d..290afb8 100644
 +    std::sync::Mutex<HashMap<String, Arc<ContentAnimation>>>,
 +> = std::sync::OnceLock::new();
 +
++/// Content entity types whose row names a baked model (`entity_type.model`):
++/// their body draws that model, never the template species' layer entry.
++static CONTENT_MODEL_IDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
++    std::sync::OnceLock::new();
++
++/// Whether entity type `id` names its own baked body model.
++pub fn is_content_model(id: &str) -> bool {
++    CONTENT_MODEL_IDS
++        .get()
++        .and_then(|ids| ids.lock().ok()?.contains(id).then_some(()))
++        .is_some()
++}
++
 +/// The content animation of entity type `id`, when it has one.
 +pub fn content_animation(id: &str) -> Option<Arc<ContentAnimation>> {
 +    CONTENT_ANIMATIONS
@@ -953,7 +966,7 @@ index bac3a5d..290afb8 100644
  #[derive(Clone, Debug)]
  pub struct MobType {
      /// Resolved content renderer shadow; vanilla uses its normal table.
-@@ -462,7 +517,7 @@ impl MobTypes {
+@@ -462,7 +530,7 @@ impl MobTypes {
              if t.is_null() {
                  continue;
              }
@@ -962,10 +975,17 @@ index bac3a5d..290afb8 100644
              let model = models
                  .as_ref()
                  .and_then(|models| models.value().get(&model_key));
-@@ -494,6 +549,15 @@ impl MobTypes {
+@@ -494,6 +562,22 @@ impl MobTypes {
                  .is_some_and(|members| members.contains(&id));
              let passenger_attachments =
                  riders::parse_passenger_attachments(&t["passenger_attachments"]);
++            if t["model"].is_string() {
++                CONTENT_MODEL_IDS
++                    .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
++                    .lock()
++                    .unwrap_or_else(|e| e.into_inner())
++                    .insert(id.clone());
++            }
 +            if let Some(value) = t.get("animation")
 +                && let Ok(anim) = serde_json::from_value::<ContentAnimation>(value.clone())
 +            {
@@ -978,7 +998,7 @@ index bac3a5d..290afb8 100644
              out.insert(
                  id.clone(),
                  MobType {
-@@ -541,7 +605,10 @@ impl MobTypes {
+@@ -541,7 +625,10 @@ impl MobTypes {
                          },
                      ),
                      layers,
@@ -990,7 +1010,7 @@ index bac3a5d..290afb8 100644
                      brain: def.brain(),
                      anim: def.anim,
                      sounds: def.sounds,
-@@ -4900,6 +4967,25 @@ impl EntityModelDocument {
+@@ -4900,6 +4987,25 @@ impl EntityModelDocument {
          self.0.get(key).map(|m| Part::parse("root", m))
      }
  
@@ -1092,6 +1112,25 @@ index 1b0eb18..d47ac5c 100644
  }
  
  /// Poses the parts `rest` names (those the model has; at rest) as `over` has them at `age`.
+diff --git a/crates/horizon-client/src/mobs/render.rs b/crates/horizon-client/src/mobs/render.rs
+index aaf2c1e..a2d197f 100644
+--- a/crates/horizon-client/src/mobs/render.rs
++++ b/crates/horizon-client/src/mobs/render.rs
+@@ -2100,7 +2100,13 @@ fn render_visible(
+         None => m
+             .skin_3d
+             .clone()
+-            .or_else(|| m.kind.layer(&model_key).cloned())
++            // A content type that names a baked model draws it, never the
++            // template species layer table entry (ravager#main).
++            .or_else(|| {
++                (!crate::mobs::is_content_model(&m.kind.id))
++                    .then(|| m.kind.layer(&model_key).cloned())
++                    .flatten()
++            })
+             .unwrap_or_else(|| m.kind.model.clone()),
+     };
+     let texture = cem_texture(custom_body, &texture, atlas);
 diff --git a/crates/horizon-client/src/mod_content.rs b/crates/horizon-client/src/mod_content.rs
 index 81990c8..f2c129b 100644
 --- a/crates/horizon-client/src/mod_content.rs
