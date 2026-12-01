@@ -670,7 +670,7 @@ index 7c7bdab..9fc29f6 100644
          }
      }
 diff --git a/crates/horizon-client/src/game/runtime/resource_load.rs b/crates/horizon-client/src/game/runtime/resource_load.rs
-index f644b7b..c1fb471 100644
+index f644b7b..7ce0f1b 100644
 --- a/crates/horizon-client/src/game/runtime/resource_load.rs
 +++ b/crates/horizon-client/src/game/runtime/resource_load.rs
 @@ -534,7 +534,7 @@ pub(super) fn take_modified_attribute_rows(
@@ -682,7 +682,15 @@ index f644b7b..c1fb471 100644
      launch_world: Option<&str>,
      vanilla_root: &std::path::Path,
      settings: &Settings,
-@@ -686,6 +686,30 @@ pub(super) fn load_resources(
+@@ -672,6 +672,7 @@ pub(super) fn load_resources(
+         environment,
+         collision,
+     } = core;
++    let mut entity_models = entity_models;
+     let assets = Arc::new(assets);
+     let render = Arc::new(render);
+     // The namespaces of the mod block states registered now: what every level.dat saved from
+@@ -686,6 +687,54 @@ pub(super) fn load_resources(
              .map(|state| state.name.as_str());
          level_mods::set_block_namespaces(Some(level_mods::mod_namespaces(names)));
      }
@@ -709,6 +717,30 @@ index f644b7b..c1fb471 100644
 +        let content = Arc::new(content);
 +        crate::game::world_loading::set_content_pack(content.clone());
 +        additional_data.push(content);
++    }
++    // NclRf private train: a content mod's converted entity models
++    // (`horizon_entity_model/*.json`, baked Part rows) join the vanilla table.
++    if !headless {
++        if let Some(content) = additional_data
++            .iter()
++            .find(|pack| pack.id == "file/horizon-content")
++        {
++            let mut rows = serde_json::Map::new();
++            for path in content.list_kinds(&["horizon_entity_model"]) {
++                if let Some(bytes) = content.read(&path)
++                    && let Ok(serde_json::Value::Object(map)) =
++                        serde_json::from_slice::<serde_json::Value>(&bytes)
++                {
++                    rows.extend(map);
++                }
++            }
++            if !rows.is_empty() {
++                entity_models = horizon_client::mobs::EntityModelDocument::merge(
++                    entity_models,
++                    serde_json::Value::Object(rows),
++                );
++            }
++        }
 +    }
      if let Some(folder) = launch_world {
          world_loading::preload_launch_world(
@@ -819,9 +851,18 @@ index 201ac3b..f225bdc 100644
          let saved_stem = horizon_client::save::world_gen_settings(world_root)
              .and_then(|s| s.get("dimensions")?.get(dim.id()).cloned())
 diff --git a/crates/horizon-client/src/mobs.rs b/crates/horizon-client/src/mobs.rs
-index bac3a5d..d1deac5 100644
+index bac3a5d..d412225 100644
 --- a/crates/horizon-client/src/mobs.rs
 +++ b/crates/horizon-client/src/mobs.rs
+@@ -462,7 +462,7 @@ impl MobTypes {
+             if t.is_null() {
+                 continue;
+             }
+-            let model_key = format!("minecraft:{}", def.model);
++            let model_key = t["model"].as_str().map(str::to_owned).unwrap_or_else(|| format!("minecraft:{}", def.model));
+             let model = models
+                 .as_ref()
+                 .and_then(|models| models.value().get(&model_key));
 @@ -541,7 +541,10 @@ impl MobTypes {
                          },
                      ),
@@ -834,6 +875,32 @@ index bac3a5d..d1deac5 100644
                      brain: def.brain(),
                      anim: def.anim,
                      sounds: def.sounds,
+@@ -4900,6 +4903,25 @@ impl EntityModelDocument {
+         self.0.get(key).map(|m| Part::parse("root", m))
+     }
+ 
++    /// The document with `rows` (a JSON object of model keys to parts) added
++    /// over its own. NclRf private train: a content mod's converted models
++    /// (`twilightforest:lich#main`) join the game's baked table.
++    pub fn merge(base: Option<Arc<Self>>, rows: Value) -> Option<Arc<Self>> {
++        let Value::Object(extra) = rows else {
++            return base;
++        };
++        let mut root = base.as_ref().map_or_else(
++            || Value::Object(Default::default()),
++            |document| (*document.0).clone(),
++        );
++        if let Some(object) = root.as_object_mut() {
++            for (key, value) in extra {
++                object.insert(key, value);
++            }
++        }
++        Some(Arc::new(Self(Arc::new(root))))
++    }
++
+     pub fn keys(&self) -> impl Iterator<Item = &str> {
+         self.0
+             .as_object()
 diff --git a/crates/horizon-client/src/mod_content.rs b/crates/horizon-client/src/mod_content.rs
 index 81990c8..f2c129b 100644
 --- a/crates/horizon-client/src/mod_content.rs
@@ -883,13 +950,19 @@ index 81990c8..f2c129b 100644
              if !components && let Some(block) = &i.block {
                  map.set(
 diff --git a/crates/horizon-client/src/mod_content/entity_sounds.rs b/crates/horizon-client/src/mod_content/entity_sounds.rs
-index a0be852..0657f7e 100644
+index a0be852..c1cfb32 100644
 --- a/crates/horizon-client/src/mod_content/entity_sounds.rs
 +++ b/crates/horizon-client/src/mod_content/entity_sounds.rs
-@@ -42,6 +42,9 @@ pub(super) fn mod_entity_row(
+@@ -42,6 +42,15 @@ pub(super) fn mod_entity_row(
          }
      }
      fields.insert("template".into(), to_raw_value(&t.template).map_err(fail)?);
++    if let Some(model) = &t.model {
++        fields.insert("model".into(), to_raw_value(model).map_err(fail)?);
++    }
++    if t.fire_immune {
++        fields.insert("fire_immune".into(), to_raw_value(&true).map_err(fail)?);
++    }
 +    if let Some(texture) = &t.texture {
 +        fields.insert("texture".into(), to_raw_value(texture).map_err(fail)?);
 +    }
@@ -1117,13 +1190,22 @@ index 158b035..47a5adb 100644
  
  pub mod entity_sounds;
 diff --git a/crates/horizon-mod-package/src/content/entity_type.rs b/crates/horizon-mod-package/src/content/entity_type.rs
-index 60c910c..36facbc 100644
+index 60c910c..32bc05f 100644
 --- a/crates/horizon-mod-package/src/content/entity_type.rs
 +++ b/crates/horizon-mod-package/src/content/entity_type.rs
-@@ -38,6 +38,11 @@ pub struct EntityType {
+@@ -38,6 +38,20 @@ pub struct EntityType {
      /// Omitted slots inherit the template selection.
      #[serde(default)]
      pub sounds: EntitySounds,
++    /// A baked entity model row (`twilightforest:lich#main`) to draw this type
++    /// with instead of its template's model (NclRf private train: the original's
++    /// Java models are converted to the game's baked Part table).
++    #[serde(default)]
++    pub model: Option<String>,
++    /// Whether the type takes no fire damage and does not burn in daylight
++    /// (the original's undead bosses, drawn from a skeleton template).
++    #[serde(default)]
++    pub fire_immune: bool,
 +    /// A texture override for the template's model: an atlas sprite id such as
 +    /// `twilightforest:entity/wildboar`. The model stays the template's (NclRf
 +    /// private train: the original's own model shapes are not carried).
