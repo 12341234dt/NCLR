@@ -141,7 +141,8 @@ def check_preparation():
         run(['bash', 'scripts/prepare-horizon.sh'], env=env)
         assert before == {path: (crate / path).read_bytes() for path in paths}
         env['GIT_CEILING_DIRECTORIES'] = str(horizon.parent)
-        for patch in ('touchpad-esc-art', 'touchpad-sprint', 'touchpad-sensitivity', 'touchpad-input-mode',
+        for patch in ('touchpad-chat-scene', 'touchpad-esc-art', 'touchpad-sprint',
+                      'touchpad-sensitivity', 'touchpad-input-mode',
                       'touchpad-scene-opacity', 'touchpad-menu', 'touchpad-opacity',
                       'touchpad-hardware-mode', 'touchpad-layout',
                       'pixel-touch-controls', 'mod-api-touch-input', 'ios-all'):

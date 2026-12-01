@@ -1,6 +1,6 @@
 # 实现记忆
 
-Last reviewed 2026-11-30
+Last reviewed 2026-12-01
 
 - 页面转场只捕获右侧内容区域，快照通过根视图绘制以包含背景。
 - 页面切换模糊开关的新用户默认值为关闭，已有 `NSUserDefaults` 值优先保留。
@@ -25,9 +25,10 @@ Last reviewed 2026-11-30
 - `scripts/test-wasm-std.py --ipa /path/to/app.ipa` 覆盖候选损坏、不兼容回退、旧单文件、哈希不符、API 布局拒绝、构建前失败保护，以及最终 IPA 删改资源。宿主机检查与真机游戏验收分别记录。
 - 历史 `horizon-wasm-std.wasm` 的完整编译器与 SDK 来源未核实，清单以 null 如实记录。1.99.1 成员已用固定 SDK 重建并核对完整字节。
 
-- touchpad 配置由 `ios/NCLRTouchpad.m` 与 `patches/touchpad-layout.patch` 共同维护。v1 的 `layouts` 包含 `world`、`inventory`、`pause`。按键中心使用视口比例，尺寸使用短边比例，`move` 是整组正方形。屏幕和焦点改变时释放自定义按键的触点状态。
+- touchpad 配置由 `ios/NCLRTouchpad.m` 与 `patches/touchpad-layout.patch` 共同维护。v1 的 `layouts` 包含 `world`、`inventory`、`pause`、`chat`。按键中心使用视口比例，尺寸使用短边比例，`move` 是整组正方形。屏幕和焦点改变时释放自定义按键的触点状态。
 - `defaultsVersion: 4` 把旧菜单 X 或自定义 Esc 合并为唯一的 `escape` 布局记录，移除一次性迁移的 `key`、背景和标签；JSON 格式仍为 v1。显式空数组保持为空。旧 v1 的 `escape`（无 `key`）与 `keyboard` 在读取时丢弃。`touchpad-esc-art.patch` 让引擎把菜单 `escape` 识别为固定 Esc 动作，绘制 `native_so/esc` / `_pressed` 双态图并更新按下命中；启动器预览在编辑器中提供按压预览。切换场景后继续消费已认领手指的移动与抬起。
-- touchpad 不透明度分两层：顶层 `opacities` 按 `world`、`inventory`、`pause` 保存三个场景值，按键的 `opacity` 控制单个控件；`patches/touchpad-opacity.patch` 提供两层值，`patches/touchpad-scene-opacity.patch` 按当前场景取值并在其后应用。旧版单一 `opacity` 读取后复制到三个场景，部分场景缺失时回落该值。游戏内按两层值相乘绘制。启动器预览对每张贴图和文字显式传入 alpha；`CGContext` 全局 alpha 不会影响这些图片绘制。
+- touchpad 不透明度分两层：顶层 `opacities` 按 `world`、`inventory`、`pause`、`chat` 保存四个场景值，按键的 `opacity` 控制单个控件；`patches/touchpad-opacity.patch` 提供两层值，`patches/touchpad-scene-opacity.patch` 按当前场景取值并在其后应用。原有三个场景沿用旧版 `opacity` 作为缺省值，聊天界面独立默认为 100%。游戏内按两层值相乘绘制。启动器预览对每张贴图和文字显式传入 alpha；`CGContext` 全局 alpha 不会影响这些图片绘制。启动器首页每个场景各有独立的滑杆和百分比标签（`nclr.touchpad.opacity.<scene>`），保存时比较全部场景并在失败时整组回滚；不要再用单个滑杆按当前预览场景写入，否则调节菜单会把游戏内值也改掉。`touchpad-scene-opacity.patch` 内的 `opacity_defaults_to_opaque_and_multiplies_per_page_and_control` 还验证菜单全不透明绘制后，世界控件仍按 0.3 绘制。
+- `touchpad-chat-scene.patch` 在 `Screen::Chat` 绘制和命中聊天布局，进入聊天释放世界控件和自定义键的触点状态，旧触点抬起仍由触控层消费。旧布局缺少 `chat` 时用两个默认按键，显式 `chat: []` 保持为空。游戏内默认键盘位置使用 iOS winit 安全区原点，绘制和命中共用同一矩形。
 - v1 自定义按钮用可选的 `keys` 数组保存组合键，`key` 保存首个键值兼容单键读取。组合修饰键与实体键盘状态分别持有，游戏动作合并读取。多个触点共享相同键值时，由最后一个触点释放该键。
 - 启动器通过 `HORIZON_IOS_TOUCH_CONTROLLER` 把当前选择交给引擎。首次启动迁移旧实验开关的选择及移动、交互选项，现有 keypad 布局保留原 JSON。陀螺仪和鼠标偏好迁移至 `NSUserDefaults`。
 - `scripts/prepare-horizon.sh` 使用同一个有序列表应用和反向移除触控补丁。菜单补丁在分场景透明度补丁之前，疾跑补丁在触控配置补丁之后。

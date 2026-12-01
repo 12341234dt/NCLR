@@ -93,6 +93,7 @@ touch_patches=(
     touchpad-sensitivity
     touchpad-sprint
     touchpad-esc-art
+    touchpad-chat-scene
 )
 removed_touch_patches=()
 restore_touch_overlay() {
