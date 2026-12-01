@@ -11,6 +11,7 @@ typedef NSDictionary<NSString *, NSArray<NCLRTouchpadRecord *> *> NCLRTouchpadLa
 
 static NSString *const NCLRTouchpadChanged = @"NCLRTouchpadChanged";
 static NSString *const NCLRTouchpadWorld = @"world";
+static NSString *const NCLRTouchpadChat = @"chat";
 static NSString *const NCLRShowInKeyboardMouseMode = @"showInKeyboardMouseMode";
 // Menu scenes use one stable Escape row. Its artwork is built in, so the row
 // stays localisable and editable without copying a 15x15 official PNG.
@@ -26,11 +27,11 @@ static const CGFloat NCLRTouchpadMinimumSensitivity = 0.5;
 static const CGFloat NCLRTouchpadMaximumSensitivity = 2.0;
 
 static NSArray<NSString *> *NCLRTouchpadScenes(void) {
-    return @[@"world", @"inventory", @"pause"];
+    return @[NCLRTouchpadWorld, @"inventory", @"pause", NCLRTouchpadChat];
 }
 
 NSArray<NSString *> *NCLRTouchpadSceneTitles(void) {
-    return @[@"游戏内", @"背包", @"暂停菜单"];
+    return @[@"游戏内", @"背包", @"暂停菜单", @"聊天界面"];
 }
 
 NSArray<NSString *> *NCLRTouchpadSceneIdentifiers(void) {
@@ -104,7 +105,7 @@ static const NCLRTouchpadControl NCLRTouchpadWorldControls[] = {
     {@"perspective", @"切换视角", @"native_so/perspective",                @"camera",        0.58, 0.05, 0.075, 0.075},
     {@"inventory",   @"背包",     @"07_ui_misc/more-dots",                 @"ellipsis",      0.73, 0.95, 0.075, 0.075},
     {@"offhand",     @"切换副手", @"starling_open_source/offhand",         @"arrow.left.arrow.right", 0.80, 0.96, 0.075, 0.075},
-    {@"keyboard",    @"键盘",     @"native_so/keyboard",                  @"keyboard",      0.66, 0.12, 0.075, 0.075},
+    {@"keyboard",    @"键盘",     @"native_so/keyboard",                  @"keyboard",      0.056, 0.056, 0.075, 0.075},
     {@"shield",      @"举盾",     @"starling_open_source/custom_shield",   @"shield",        0.92, 0.36, 0.12, 0.12},
 };
 
@@ -116,6 +117,10 @@ static const NCLRTouchpadControl *NCLRTouchpadControls(NSString *scene, NSUInteg
     if ([scene isEqualToString:NCLRTouchpadWorld]) {
         *count = sizeof(NCLRTouchpadWorldControls) / sizeof(NCLRTouchpadWorldControls[0]);
         return NCLRTouchpadWorldControls;
+    }
+    if ([scene isEqualToString:NCLRTouchpadChat]) {
+        *count = 0;
+        return NULL;
     }
     *count = sizeof(NCLRTouchpadMenuControls) / sizeof(NCLRTouchpadMenuControls[0]);
     return NCLRTouchpadMenuControls;
@@ -140,6 +145,17 @@ static NSError *NCLRTouchpadError(NSString *description) {
 }
 
 static NSString *NCLRKeyAlias(NSString *value);
+static NSArray<NCLRTouchpadRecord *> *NCLRTouchpadDefaultChatRecords(void) {
+    return @[
+        @{@"id": @"custom-8cc7cd22-311f-44ee-b66c-71114804e68a", @"key": @"keyboard",
+          @"label": @"键盘", @"background": @"native_so/keyboard.png", @"trigger": @"tap",
+          @"x": @0.74, @"y": @0.15, @"width": @0.075, @"height": @0.075, @"opacity": @1.0},
+        @{@"id": @"custom-1fbba535-a2c2-4ce0-95af-544c58258541", @"key": @"Esc",
+          @"label": @"退出聊天", @"background": @"native_so/esc.png", @"trigger": @"tap",
+          @"x": @0.87, @"y": @0.15, @"width": @0.075, @"height": @0.075, @"opacity": @1.0},
+    ];
+}
+
 static BOOL NCLRTouchpadMenuEscape(NSString *identifier);
 
 static NSArray<NSString *> *NCLRTouchpadNormalizeKeys(id value) {
@@ -342,7 +358,8 @@ static NSData *NCLRTouchpadReadImage(NSURL *url, NSError **error) {
     _sceneOpacities = [NSMutableDictionary dictionary];
     for (NSString *scene in NCLRTouchpadScenes()) _sceneOpacities[scene] = @1.0;
     NSArray *menu = @[NCLRTouchpadDefaultMenuRecord()];
-    _layouts = @{@"world": @[], @"inventory": menu, @"pause": menu};
+    _layouts = @{NCLRTouchpadWorld: @[], @"inventory": menu, @"pause": menu,
+                 NCLRTouchpadChat: NCLRTouchpadDefaultChatRecords()};
     _backgroundCache = [[NSCache alloc] init];
     _backgroundCache.totalCostLimit = 24 * 1024 * 1024;
     [self load];
@@ -383,18 +400,24 @@ static NSData *NCLRTouchpadReadImage(NSURL *url, NSError **error) {
     CGFloat legacyOpacity = NCLRTouchpadOpacity(json[@"opacity"]);
     for (NSString *scene in NCLRTouchpadScenes()) {
         id saved = savedOpacities[scene];
-        _sceneOpacities[scene] = @(saved ? NCLRTouchpadOpacity(saved) : legacyOpacity);
+        CGFloat fallback = [scene isEqualToString:NCLRTouchpadChat] ? 1.0 : legacyOpacity;
+        _sceneOpacities[scene] = @(saved ? NCLRTouchpadOpacity(saved) : fallback);
     }
     NSDictionary *rawLayouts = [json[@"layouts"] isKindOfClass:NSDictionary.class] ? json[@"layouts"] : @{};
     BOOL modern = NCLRTouchpadNumber(json[NCLRDefaultsVersionKey], 0) >= NCLRMenuDefaultsVersion;
     NSMutableDictionary *layouts = [NSMutableDictionary dictionary];
     for (NSString *scene in NCLRTouchpadScenes()) {
         BOOL saved = [rawLayouts[scene] isKindOfClass:NSArray.class];
+        BOOL chat = [scene isEqualToString:NCLRTouchpadChat];
+        if (chat && !saved) {
+            layouts[scene] = NCLRTouchpadDefaultChatRecords();
+            continue;
+        }
         NSArray *rawRecords = saved ? rawLayouts[scene] : @[];
         NSMutableArray *records = [NSMutableArray array];
         NSMutableSet *identifiers = [NSMutableSet set];
         for (id value in rawRecords) {
-            if (![scene isEqualToString:NCLRTouchpadWorld] && !modern &&
+            if (!chat && ![scene isEqualToString:NCLRTouchpadWorld] && !modern &&
                 NCLRTouchpadLegacyMenuValue(value)) {
                 migrated = YES;
                 continue;
@@ -404,7 +427,7 @@ static NSData *NCLRTouchpadReadImage(NSURL *url, NSError **error) {
             [records addObject:record];
             [identifiers addObject:record[@"id"]];
         }
-        BOOL menu = ![scene isEqualToString:NCLRTouchpadWorld];
+        BOOL menu = !chat && ![scene isEqualToString:NCLRTouchpadWorld];
         // v3/v4 converted menu rows to the built-in Esc. Explicit empty
         // layouts and custom rows written after that stay as they are.
         BOOL menuUpgrade = menu && (!saved || !modern) && records.count > 0;
@@ -576,6 +599,9 @@ static NSArray<NCLRTouchpadRecord *> *NCLRTouchpadSceneRecords(NCLRTouchpadProfi
             // The five Bedrock HUD shortcuts form a centered strip in viewport units.
             x = 0.5 + ((CGFloat)index - 8) * control->width * 1.04 * horizontalScale;
             y = (0.012 + control->height / 2) * verticalScale;
+        } else if ([identifier isEqualToString:@"keyboard"]) {
+            x = (0.018 + control->width / 2) * horizontalScale;
+            y = (0.018 + control->height / 2) * verticalScale;
         }
         [result addObject:@{@"id": identifier, @"x": @(x), @"y": @(y),
                             @"width": @(control->width), @"height": @(control->height)}];
@@ -852,15 +878,19 @@ static void NCLRTouchpadDrawLabel(NSString *label, CGRect bounds, BOOL overArt, 
             NSString *name = record[@"background"];
             UIImage *image = NCLRTouchpadRecordImage(self.profile, record, self.draftImages);
             BOOL pressed = [identifier isEqualToString:self.pressedIdentifier];
-            if (pressed && [name isEqualToString:@"native_so/esc.png"]) {
-                image = NCLRTouchpadSprite(@"native_so/esc_pressed");
+            BOOL escapeArt = [name isEqualToString:@"native_so/esc.png"];
+            BOOL chatKeyboardArt = [self.scene isEqualToString:NCLRTouchpadChat] &&
+                [name isEqualToString:@"native_so/keyboard.png"];
+            if (pressed && (escapeArt || chatKeyboardArt)) {
+                image = NCLRTouchpadSprite([name.stringByDeletingPathExtension stringByAppendingString:@"_pressed"]) ?: image;
+            } else if (pressed) {
+                alpha *= 0.83;
             }
-            if (pressed && ![name isEqualToString:@"native_so/esc.png"]) alpha *= 0.83;
             if (image) NCLRTouchpadDrawRecordImage(image, rect, alpha);
             else NCLRTouchpadDrawPanel(rect, YES, alpha);
             // The ESC artwork already carries its cross; other custom art keeps
             // its editable label on top.
-            if (![name isEqualToString:@"native_so/esc.png"]) {
+            if (!escapeArt && !chatKeyboardArt) {
                 NCLRTouchpadDrawLabel(NCLRTouchpadRecordLabel(self.scene, record), rect,
                                       image != nil || NCLRTouchpadSprite(@"custom_button") != nil, alpha);
             }
@@ -1453,7 +1483,7 @@ static NSString *NCLRTouchpadKeysTitle(NSArray<NSString *> *keys) {
 
 - (void)showDeletedSetup {
     NSUInteger scene = [NCLRTouchpadScenes() indexOfObject:self.scene];
-    NSString *title = scene == 1 ? @"背包" : @"暂停菜单";
+    NSString *title = NCLRTouchpadSceneTitles()[scene];
     UIView *empty = [self column:@[
         [self label:@"这个菜单没有可显示的按键" style:UIFontTextStyleHeadline],
         [self label:[NSString stringWithFormat:@"%@布局已清除。之后再进入此菜单不会自动补回按键。", title]
@@ -1952,10 +1982,16 @@ static NSString *NCLRTouchpadKeysTitle(NSArray<NSString *> *keys) {
 }
 
 - (void)resetCurrentScene {
-    BOOL world = [self.scene isEqualToString:NCLRTouchpadWorld];
-    self.layouts[self.scene] = world ? @[] : @[NCLRTouchpadDefaultMenuRecord()];
-    [self selectIdentifier:world ? @"move" : NCLRDefaultMenuClose];
+    if ([self.scene isEqualToString:NCLRTouchpadWorld]) {
+        self.layouts[self.scene] = @[];
+    } else if ([self.scene isEqualToString:NCLRTouchpadChat]) {
+        self.layouts[self.scene] = NCLRTouchpadDefaultChatRecords();
+    } else {
+        self.layouts[self.scene] = @[NCLRTouchpadDefaultMenuRecord()];
+    }
+    self.selectedIdentifier = [self setupIdentifier];
     [self refreshCanvas];
+    [self rebuildInspector];
 }
 
 - (void)confirmReset {
