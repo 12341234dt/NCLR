@@ -5682,14 +5682,15 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 @property (nonatomic, strong) UISegmentedControl *controllerControl;
 @property (nonatomic, strong) UISegmentedControl *movementControl;
 @property (nonatomic, strong) UISegmentedControl *interactionControl;
-@property (nonatomic, strong) UISlider *touchpadOpacitySlider;
-@property (nonatomic, strong) UILabel *touchpadOpacityValue;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, UISlider *> *touchpadOpacitySliders;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, UILabel *> *touchpadOpacityValues;
 @property (nonatomic, strong) UISlider *touchSensitivitySlider;
 @property (nonatomic, strong) UILabel *touchSensitivityValue;
 @property (nonatomic, assign) CGFloat savedTouchSensitivity;
 @property (nonatomic, strong) UIStackView *sensitivityOptions;
-@property (nonatomic, copy) NSString *savedOpacityScene;
-@property (nonatomic, assign) CGFloat savedSceneOpacity;
+/// The opacity each scene had when it was last shown, so a failed save rolls
+/// that scene back without touching the others.
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *savedSceneOpacities;
 @property (nonatomic, strong) UIStackView *controllerOptions;
 @property (nonatomic, strong) UIStackView *modeOptions;
 @property (nonatomic, strong) UIStackView *touchWorkspace;
@@ -5750,34 +5751,55 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     UIStackView *previewHeader = [[UIStackView alloc] initWithArrangedSubviews:@[previewTitle, edit]];
     previewHeader.alignment = UIStackViewAlignmentCenter;
     previewHeader.spacing = 12;
-    UILabel *opacityTitle = [self label:@"不透明度" size:14.0 weight:UIFontWeightSemibold
-                                 color:NCLRColor(0.94, 0.94, 0.94, 1.0)];
-    opacityTitle.isAccessibilityElement = NO;
-    self.touchpadOpacitySlider = [[UISlider alloc] init];
-    self.touchpadOpacitySlider.minimumValue = 0.15f;
-    self.touchpadOpacitySlider.maximumValue = 1.0f;
-    self.touchpadOpacitySlider.accessibilityLabel = @"触控不透明度";
-    self.touchpadOpacitySlider.accessibilityIdentifier = @"nclr.touchpad.opacity";
-    self.touchpadOpacitySlider.minimumTrackTintColor = NCLRColor(0.95, 0.95, 0.95, 1.0);
-    [self.touchpadOpacitySlider addTarget:self action:@selector(touchpadOpacityChanged:)
-                         forControlEvents:UIControlEventValueChanged];
-    [self.touchpadOpacitySlider addTarget:self action:@selector(commitTouchpadOpacity:)
-                         forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
-    [self.touchpadOpacitySlider.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
-    self.touchpadOpacityValue = [self label:@"100%" size:11.0 weight:UIFontWeightSemibold
-                                      color:NCLRColor(0.95, 0.95, 0.95, 1.0)];
-    self.touchpadOpacityValue.textAlignment = NSTextAlignmentRight;
-    [self.touchpadOpacityValue.widthAnchor constraintEqualToConstant:48.0].active = YES;
-    UIStackView *opacityRow = [[UIStackView alloc] initWithArrangedSubviews:@[
-        self.touchpadOpacitySlider, self.touchpadOpacityValue
-    ]];
-    opacityRow.axis = UILayoutConstraintAxisHorizontal;
-    opacityRow.spacing = 10.0;
-    opacityRow.alignment = UIStackViewAlignmentCenter;
-    UIStackView *opacityOptions = [[UIStackView alloc] initWithArrangedSubviews:@[opacityTitle, opacityRow]];
-    opacityOptions.axis = UILayoutConstraintAxisVertical;
-    opacityOptions.spacing = 4;
-    self.touchpadOpacityOptions = opacityOptions;
+    // One slider per scene: changing the menus cannot silently retarget the
+    // in-game value, and every scene stays visible and editable on its own.
+    self.touchpadOpacitySliders = [NSMutableDictionary dictionary];
+    self.touchpadOpacityValues = [NSMutableDictionary dictionary];
+    NSMutableArray<UIView *> *opacityOptions = [NSMutableArray array];
+    [opacityOptions addObject:[self label:@"场景不透明度" size:14.0 weight:UIFontWeightSemibold
+                                   color:NCLRColor(0.94, 0.94, 0.94, 1.0)]];
+    NSArray<NSString *> *sceneTitles = NCLRTouchpadSceneTitles();
+    NSArray<NSString *> *sceneIdentifiers = NCLRTouchpadSceneIdentifiers();
+    for (NSUInteger index = 0; index < sceneIdentifiers.count; index++) {
+        NSString *scene = sceneIdentifiers[index];
+        UISlider *slider = [[UISlider alloc] init];
+        slider.minimumValue = 0.15f;
+        slider.maximumValue = 1.0f;
+        slider.tag = (NSInteger)index;
+        slider.accessibilityIdentifier = [NSString stringWithFormat:@"nclr.touchpad.opacity.%@", scene];
+        slider.accessibilityLabel = [NSString stringWithFormat:@"%@触控不透明度",
+                                      index < sceneTitles.count ? sceneTitles[index] : scene];
+        slider.minimumTrackTintColor = NCLRColor(0.95, 0.95, 0.95, 1.0);
+        [slider addTarget:self action:@selector(touchpadOpacityChanged:)
+         forControlEvents:UIControlEventValueChanged];
+        [slider addTarget:self action:@selector(commitTouchpadOpacity:)
+         forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+        [slider.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+        UILabel *value = [self label:@"100%" size:11.0 weight:UIFontWeightSemibold
+                               color:NCLRColor(0.95, 0.95, 0.95, 1.0)];
+        value.textAlignment = NSTextAlignmentRight;
+        value.accessibilityLabel = [NSString stringWithFormat:@"%@不透明度百分比",
+                                     index < sceneTitles.count ? sceneTitles[index] : scene];
+        [value.widthAnchor constraintEqualToConstant:48.0].active = YES;
+        self.touchpadOpacitySliders[scene] = slider;
+        self.touchpadOpacityValues[scene] = value;
+        UILabel *title = [self label:index < sceneTitles.count ? sceneTitles[index] : scene
+                                size:13.0 weight:UIFontWeightRegular
+                               color:NCLRColor(0.78, 0.78, 0.78, 1.0)];
+        title.isAccessibilityElement = NO;
+        UIStackView *sliderRow = [[UIStackView alloc] initWithArrangedSubviews:@[slider, value]];
+        sliderRow.axis = UILayoutConstraintAxisHorizontal;
+        sliderRow.spacing = 10.0;
+        sliderRow.alignment = UIStackViewAlignmentCenter;
+        UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[title, sliderRow]];
+        row.axis = UILayoutConstraintAxisVertical;
+        row.spacing = 2;
+        [opacityOptions addObject:row];
+    }
+    UIStackView *opacityGroup = [[UIStackView alloc] initWithArrangedSubviews:opacityOptions];
+    opacityGroup.axis = UILayoutConstraintAxisVertical;
+    opacityGroup.spacing = 6;
+    self.touchpadOpacityOptions = opacityGroup;
     UILabel *sensitivityTitle = [self label:@"视角灵敏度" size:14.0 weight:UIFontWeightSemibold
                                       color:NCLRColor(0.94, 0.94, 0.94, 1.0)];
     sensitivityTitle.isAccessibilityElement = NO;
@@ -5911,13 +5933,25 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 }
 
 - (void)syncTouchpadOpacity {
-    self.savedOpacityScene = [self currentPreviewScene];
-    CGFloat opacity = self.touchpad ? [self.touchpad opacityForScene:self.savedOpacityScene] : 1.0;
-    self.savedSceneOpacity = opacity;
-    self.touchpadOpacitySlider.value = opacity;
-    self.touchpadOpacitySlider.accessibilityValue = [NSString stringWithFormat:@"%.0f%%", opacity * 100.0];
-    self.touchpadOpacityValue.text = self.touchpadOpacitySlider.accessibilityValue;
+    if (!self.savedSceneOpacities) self.savedSceneOpacities = [NSMutableDictionary dictionary];
+    for (NSString *scene in NCLRTouchpadSceneIdentifiers()) {
+        CGFloat opacity = self.touchpad ? [self.touchpad opacityForScene:scene] : 1.0;
+        self.savedSceneOpacities[scene] = @(opacity);
+        UISlider *slider = self.touchpadOpacitySliders[scene];
+        UILabel *value = self.touchpadOpacityValues[scene];
+        if (!slider) continue;
+        slider.value = opacity;
+        NSString *text = [NSString stringWithFormat:@"%.0f%%", opacity * 100.0];
+        slider.accessibilityValue = text;
+        value.text = text;
+    }
     self.touchpadOpacityOptions.hidden = self.touchpad == nil;
+}
+
+- (NSString *)opacitySceneForSlider:(UISlider *)slider {
+    NSArray<NSString *> *scenes = NCLRTouchpadSceneIdentifiers();
+    NSInteger index = slider.tag;
+    return index >= 0 && index < (NSInteger)scenes.count ? scenes[index] : nil;
 }
 
 - (CGFloat)currentTouchSensitivity {
@@ -5978,11 +6012,13 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 
 - (void)touchpadOpacityChanged:(UISlider *)sender {
     if (!self.touchpad) return;
-    NSString *scene = [self currentPreviewScene];
+    NSString *scene = [self opacitySceneForSlider:sender];
+    if (!scene) return;
     [self.touchpad setOpacity:sender.value forScene:scene];
     CGFloat opacity = [self.touchpad opacityForScene:scene];
-    self.touchpadOpacityValue.text = [NSString stringWithFormat:@"%.0f%%", opacity * 100.0];
-    sender.accessibilityValue = self.touchpadOpacityValue.text;
+    NSString *text = [NSString stringWithFormat:@"%.0f%%", opacity * 100.0];
+    self.touchpadOpacityValues[scene].text = text;
+    sender.accessibilityValue = text;
     // The canvas observes NCLRTouchpadChanged; redraw at once instead of
     // waiting for the view to be rebuilt.
     [self.layoutPreview setNeedsDisplay];
@@ -5990,17 +6026,29 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 
 - (BOOL)saveTouchpadOpacity:(BOOL)showError {
     if (!self.touchpad) return YES;
-    NSString *scene = self.savedOpacityScene ?: [self currentPreviewScene];
-    if (fabs([self.touchpad opacityForScene:scene] - self.savedSceneOpacity) < 0.0001) return YES;
     NSError *error = nil;
+    BOOL changed = NO;
+    for (NSString *scene in NCLRTouchpadSceneIdentifiers()) {
+        NSNumber *saved = self.savedSceneOpacities[scene];
+        if (saved && fabs([self.touchpad opacityForScene:scene] - saved.doubleValue) >= 0.0001) {
+            changed = YES;
+            break;
+        }
+    }
+    if (!changed) return YES;
     if (![self.touchpad saveWithError:&error]) {
-        [self.touchpad setOpacity:self.savedSceneOpacity forScene:scene];
+        for (NSString *scene in NCLRTouchpadSceneIdentifiers()) {
+            NSNumber *saved = self.savedSceneOpacities[scene];
+            if (saved) [self.touchpad setOpacity:saved.doubleValue forScene:scene];
+        }
         [self syncTouchpadOpacity];
         [self.layoutPreview setNeedsDisplay];
         if (showError) [self showTouchError:error];
         return NO;
     }
-    self.savedSceneOpacity = [self.touchpad opacityForScene:scene];
+    for (NSString *scene in NCLRTouchpadSceneIdentifiers()) {
+        self.savedSceneOpacities[scene] = @([self.touchpad opacityForScene:scene]);
+    }
     return YES;
 }
 
@@ -6015,11 +6063,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 }
 
 - (void)previewSceneChanged {
-    if (![self saveTouchpadOpacity:YES]) {
-        self.previewSceneControl.selectedSegmentIndex = [self indexForOpacityScene:self.savedOpacityScene];
-        [self syncTouchpadOpacity];
-        return;
-    }
+    [self saveTouchpadOpacity:YES];
     [self updatePreview];
 }
 
@@ -6027,11 +6071,6 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     NSArray<NSString *> *scenes = NCLRTouchpadSceneIdentifiers();
     NSInteger index = self.previewSceneControl.selectedSegmentIndex;
     return index >= 0 && index < (NSInteger)scenes.count ? scenes[index] : scenes.firstObject;
-}
-
-- (NSInteger)indexForOpacityScene:(NSString *)scene {
-    NSUInteger index = [NCLRTouchpadSceneIdentifiers() indexOfObject:scene ?: @""];
-    return index == NSNotFound ? 0 : (NSInteger)index;
 }
 
 - (void)updatePreview {

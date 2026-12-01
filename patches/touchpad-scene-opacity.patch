@@ -148,7 +148,36 @@ index 7eddb49..93a6463 100644
          assert_eq!(combined_opacity(0.0, 1.0), 0.15);
  
          let mut controls = TouchControls {
-@@ -1178,6 +1211,31 @@ mod tests {
+@@ -1178,6 +1211,60 @@ mod tests {
++        // A full-opacity menu must not redraw the world at full opacity.
++        let scene_file = serde_json::json!({
++            "version": 1,
++            "opacities": {"world": 0.3, "inventory": 1.0, "pause": 1.0},
++            "layouts": {
++                "world": [{"id":"jump","x":0.85,"y":0.75,"width":0.16,"height":0.16}],
++                "inventory": [{"id":"escape","x":0.9,"y":0.07,"width":0.08,"height":0.08}]
++            }
++        });
++        let mut scene_controls = TouchControls {
++            touchpad: Profile::parse(&serde_json::to_vec(&scene_file).unwrap()),
++            ..TouchControls::default()
++        };
++        scene_controls.viewport(844, 390);
++        scene_controls.settings.experimental_pixel_touch = true;
++        let scene_atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
++            std::path::PathBuf::from("/nonexistent/horizon-touch-opacity"),
++        ))
++        .unwrap();
++        let mut scene_batch = HudBatch::new([844, 390], crate::hud::GuiScale {
++            requested: 0, unicode: false,
++        });
++        scene_controls.draw_touchpad(&mut scene_batch, &scene_atlas, Context::Inventory,
++            scene_controls.aspect());
++        assert!(scene_batch.vertices.iter().any(|vertex| vertex.color >> 24 == 255));
++        assert_eq!(scene_controls.touchpad_pixel_placement(Control::Jump).opacity, 0.3);
++        scene_batch.vertices.clear();
++        scene_controls.draw(&mut scene_batch, &scene_atlas);
++        assert!(scene_batch.vertices.iter().all(|vertex| vertex.color >> 24 != 255));
          controls.viewport(844, 390);
          controls.settings.experimental_pixel_touch = true;
          assert_eq!(controls.touchpad_pixel_placement(Control::Jump).opacity, 0.2);
@@ -180,7 +209,7 @@ index 7eddb49..93a6463 100644
      }
  
      #[test]
-@@ -1214,7 +1272,7 @@ mod tests {
+@@ -1214,7 +1301,7 @@ mod tests {
              assert!(layout.builtins.is_empty());
              assert_eq!(layout.custom.len(), 1);
              assert_eq!(layout.custom[0].label, "X");
