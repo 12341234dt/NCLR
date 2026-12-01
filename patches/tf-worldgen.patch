@@ -496,10 +496,10 @@ index ae37327..afa841d 100644
  use processor::ProcessorList;
 diff --git a/crates/horizon-world/src/worldgen/structure/tf_landmarks.rs b/crates/horizon-world/src/worldgen/structure/tf_landmarks.rs
 new file mode 100644
-index 0000000..eb67d9a
+index 0000000..9cc07be
 --- /dev/null
 +++ b/crates/horizon-world/src/worldgen/structure/tf_landmarks.rs
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,293 @@
 +//! NclRf private train: Twilight Forest landmark structures placed from the
 +//! port's carried structure templates.
 +//!
@@ -601,6 +601,56 @@ index 0000000..eb67d9a
 +    specs
 +}
 +
++/// Templates the landmarks were generated with, so a saved piece can be read
++/// back in the same session without the structure resources.
++static LANDMARK_TEMPLATES: std::sync::OnceLock<
++    std::sync::Mutex<std::collections::HashMap<String, Arc<super::StructureTemplate>>>,
++> = std::sync::OnceLock::new();
++
++fn cached_templates() -> &'static std::sync::Mutex<
++    std::collections::HashMap<String, Arc<super::StructureTemplate>>,
++> {
++    LANDMARK_TEMPLATES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
++}
++
++fn cache_template(name: &str, template: &Arc<super::StructureTemplate>) {
++    cached_templates()
++        .lock()
++        .unwrap_or_else(|e| e.into_inner())
++        .insert(name.to_owned(), template.clone());
++}
++
++fn template_from_saved(tag: &horizon_core::nbt::Compound) -> Option<Arc<super::StructureTemplate>> {
++    let text = |key: &str| match tag.get(&JavaString::from(key))? {
++        Tag::String(value) => Some(value.to_string_lossy()),
++        _ => None,
++    };
++    let name = text("Template")?;
++    cached_templates()
++        .lock()
++        .unwrap_or_else(|e| e.into_inner())
++        .get(&name)
++        .cloned()
++}
++
++fn saved_position(tag: &horizon_core::nbt::Compound) -> Option<[i32; 3]> {
++    let int = |key: &str| match tag.get(&JavaString::from(key))? {
++        Tag::Int(value) => Some(*value),
++        _ => None,
++    };
++    Some([int("TPX")?, int("TPY")?, int("TPZ")?])
++}
++
++fn saved_rotation(tag: &horizon_core::nbt::Compound) -> Option<Rotation> {
++    let name = match tag.get(&JavaString::from("Rot"))? {
++        Tag::String(value) => value.to_string_lossy(),
++        _ => return None,
++    };
++    Rotation::ALL
++        .into_iter()
++        .find(|rotation| rotation.saved_name() == name)
++}
++
 +impl ModStructureType for TemplateLandmark {
 +    fn prepare_config(&self, config: &serde_json::Value) -> std::result::Result<Arc<Tag>, String> {
 +        horizon_core::json_nbt::json_to_tag(config)
@@ -638,6 +688,7 @@ index 0000000..eb67d9a
 +            let Some(template) = resources.template(&spec.template) else {
 +                continue;
 +            };
++            cache_template(&spec.template, &template);
 +            let rotation = if spec.rotations.is_empty() {
 +                Rotation::random(random)
 +            } else {
@@ -679,11 +730,37 @@ index 0000000..eb67d9a
 +    fn load_piece(
 +        &self,
 +        _registry: &crate::registry::BlockRegistry,
-+        _tag: &horizon_core::nbt::Compound,
++        tag: &horizon_core::nbt::Compound,
 +    ) -> Option<Box<dyn LegacyPiece>> {
-+        // The private type does not save its pieces yet: a placed landmark's
-+        // blocks stay in the chunks, and its start is simply not kept.
-+        None
++        // A saved piece: its template was cached while this session generated
++        // the structure. A fresh process that opens the world again before
++        // generating the chunk cannot resolve it; the start then regenerates
++        // from its seed, which puts the same pieces back.
++        let template = template_from_saved(tag)?;
++        let position = saved_position(tag)?;
++        let rotation = saved_rotation(tag)?;
++        let template_name = match tag.get(&JavaString::from("Template"))? {
++            Tag::String(value) => value.to_string_lossy(),
++            _ => return None,
++        };
++        let piece = TemplatePiece::new(
++            "twilightforest:tflm",
++            &template_name,
++            template,
++            position,
++            rotation,
++            Mirror::None,
++            [0, 0, 0],
++            Arc::new(super::processor::ProcessorList::default()),
++            true,
++            vec![
++                "minecraft:structure_block".into(),
++                "minecraft:jigsaw".into(),
++                "minecraft:structure_void".into(),
++            ],
++            TemplateHandler::Plain,
++        );
++        Some(Box::new(LandmarkPiece(piece)))
 +    }
 +}
 +
@@ -697,6 +774,10 @@ index 0000000..eb67d9a
 +
 +    fn type_name(&self) -> &'static str {
 +        "twilightforest:tflm"
++    }
++
++    fn save(&self) -> Option<horizon_core::nbt::Compound> {
++        Some(self.0.saved())
 +    }
 +
 +    fn post_process(&self, context: &mut PieceContext<'_>) -> PieceResult<()> {
