@@ -1521,6 +1521,39 @@ static NSString *NCLRModSwitchesPath(void) {
     return [NCLRDocuments() stringByAppendingPathComponent:@"horizon-mods.txt"];
 }
 
+#pragma mark - WASM memory
+
+static NSString *const kNCLRWasmMemoryMibKey = @"NCLRWasmMemoryMib";
+static NSInteger const kNCLRWasmMemoryDefaultMib = 1024;
+static NSInteger const kNCLRWasmMemoryStepMib = 256;
+static NSInteger const kNCLRWasmMemoryMinimumMib = 256;
+static NSInteger const kNCLRWasmMemoryMaximumMib = 4096;
+
+/// The wasm memory limit this device runs with, in MiB. The engine reserves a group's linear
+/// memory up to this limit, so a lower value leaves the iOS process more address space.
+static NSInteger NCLRWasmMemoryMib(void) {
+    NSInteger value = [[NSUserDefaults standardUserDefaults] integerForKey:kNCLRWasmMemoryMibKey];
+    if (value < kNCLRWasmMemoryMinimumMib || value > kNCLRWasmMemoryMaximumMib) {
+        return kNCLRWasmMemoryDefaultMib;
+    }
+    return value / kNCLRWasmMemoryStepMib * kNCLRWasmMemoryStepMib;
+}
+
+/// Writes `wasm.memory_cap_mib` into horizon-mods.txt, the engine's own mod list. The line is
+/// kept beside the mod switches and key bindings the launcher and the game store there.
+static void NCLRWriteWasmMemoryCap(NSInteger mib) {
+    NSString *path = NCLRModSwitchesPath();
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        if (line.length == 0 || [line hasPrefix:@"wasm.memory_cap_mib:"]) continue;
+        [lines addObject:line];
+    }
+    [lines addObject:[NSString stringWithFormat:@"wasm.memory_cap_mib:%ld", (long)mib]];
+    [[lines componentsJoinedByString:@"\n"] writeToFile:path atomically:YES
+        encoding:NSUTF8StringEncoding error:nil];
+}
+
 static NSDictionary<NSString *, NSNumber *> *NCLRReadModSwitches(void) {
     NSString *text = [NSString stringWithContentsOfFile:NCLRModSwitchesPath()
                                                encoding:NSUTF8StringEncoding error:nil];
@@ -3616,6 +3649,8 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [NCLRKeymap.shared save];
     NSString *game = NCLRDocuments();
     NCLRCreateDirectory(game);
+    // The engine reads the wasm memory limit from horizon-mods.txt when it loads mods.
+    NCLRWriteWasmMemoryCap(NCLRWasmMemoryMib());
     NSString *sessionPath = [game stringByAppendingPathComponent:@".nclr-session.json"];
     setenv("HORIZON_HOME", game.UTF8String, 1);
     unsetenv("HORIZON_OFFLINE_SKIN");
@@ -4712,13 +4747,14 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 
 @interface NCLRSettingsController : NCLRPageController
 @property (nonatomic, strong) UILabel *downloadConcurrencyValue;
+@property (nonatomic, strong) UILabel *wasmMemoryValue;
 @end
 
 @implementation NCLRSettingsController
 - (void)viewDidLoad {
     [super viewDidLoad];
     [self setupPage];
-    [self.stack addArrangedSubview:[self headerWithTitle:@"设置" subtitle:@"外观、下载与关于"
+    [self.stack addArrangedSubview:[self headerWithTitle:@"设置" subtitle:@"外观、下载、内存与关于"
                                              actionTitle:nil action:nil]];
 
     UIView *theme = [self card];
@@ -4782,6 +4818,45 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     ]];
     [self.stack addArrangedSubview:downloads];
 
+    UIView *wasmMemory = [self card];
+    UILabel *wasmMemoryTitle = [self eyebrow:@"WASM 模组内存"];
+    NSInteger savedWasmMib = NCLRWasmMemoryMib();
+    UILabel *wasmMemoryValue = [self label:[NSString stringWithFormat:@"%ld MB", (long)savedWasmMib]
+                                       size:12.0 weight:UIFontWeightSemibold
+                                      color:NCLRAccent()];
+    self.wasmMemoryValue = wasmMemoryValue;
+    wasmMemoryValue.textAlignment = NSTextAlignmentRight;
+    UIStackView *wasmMemoryHeader = [[UIStackView alloc] initWithArrangedSubviews:@[wasmMemoryTitle, wasmMemoryValue]];
+    wasmMemoryHeader.axis = UILayoutConstraintAxisHorizontal;
+    wasmMemoryHeader.alignment = UIStackViewAlignmentCenter;
+    wasmMemoryHeader.translatesAutoresizingMaskIntoConstraints = NO;
+    UISlider *wasmMemorySlider = [[UISlider alloc] init];
+    wasmMemorySlider.minimumValue = (float)kNCLRWasmMemoryMinimumMib;
+    wasmMemorySlider.maximumValue = (float)kNCLRWasmMemoryMaximumMib;
+    wasmMemorySlider.value = (float)savedWasmMib;
+    wasmMemorySlider.minimumTrackTintColor = NCLRAccent();
+    wasmMemorySlider.translatesAutoresizingMaskIntoConstraints = NO;
+    wasmMemorySlider.accessibilityLabel = @"WASM 模组内存上限";
+    wasmMemorySlider.accessibilityValue = [NSString stringWithFormat:@"%ld MB", (long)savedWasmMib];
+    [wasmMemorySlider addTarget:self action:@selector(wasmMemoryChanged:)
+               forControlEvents:UIControlEventValueChanged];
+    UILabel *wasmMemoryHint = [self label:@"wasm 模组共享的线性内存上限，默认 1024 MB，按 256 MB 调节。设备内存紧张或加载 wasm 模组闪退时调低；调高只放宽上限，不会预占内存。下次启动游戏生效。"
+                                     size:11.0 weight:UIFontWeightRegular
+                                    color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
+    UIStackView *wasmMemoryStack = [[UIStackView alloc] initWithArrangedSubviews:
+        @[wasmMemoryHeader, wasmMemorySlider, wasmMemoryHint]];
+    wasmMemoryStack.axis = UILayoutConstraintAxisVertical;
+    wasmMemoryStack.spacing = 7.0;
+    wasmMemoryStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [wasmMemory addSubview:wasmMemoryStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [wasmMemoryStack.leadingAnchor constraintEqualToAnchor:wasmMemory.leadingAnchor constant:16.0],
+        [wasmMemoryStack.trailingAnchor constraintEqualToAnchor:wasmMemory.trailingAnchor constant:-16.0],
+        [wasmMemoryStack.topAnchor constraintEqualToAnchor:wasmMemory.topAnchor constant:14.0],
+        [wasmMemoryStack.bottomAnchor constraintEqualToAnchor:wasmMemory.bottomAnchor constant:-14.0],
+    ]];
+    [self.stack addArrangedSubview:wasmMemory];
+
     UIView *motion = [self card];
     UILabel *motionTitle = [self eyebrow:@"界面动效"];
     UILabel *motionText = [self label:@"开启后，切换页面时使用动态高斯模糊过渡；关闭后保留轻量滑动动画，以降低图形渲染开销。"
@@ -4824,7 +4899,8 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 
     UIView *about = [self card];
     UILabel *aboutTitle = [self eyebrow:@"关于"];
-    UILabel *aboutText = [self label:@"NCLR Launcher · 正式版\n作者 ZRXMAXLNX、可心\nMinecraft 是 Mojang / Microsoft 的产品；本项目不是官方产品。"
+    NSString *bundleVersion = [NSBundle mainBundle].infoDictionary[@"NCLRVersionName"] ?: @"V1.0.0";
+    UILabel *aboutText = [self label:[NSString stringWithFormat:@"NCLR Launcher · %@\n作者 ZRXMAXLNX、可心\nMinecraft 是 Mojang / Microsoft 的产品；本项目不是官方产品。", bundleVersion]
                                   size:11.0 weight:UIFontWeightRegular
                                  color:NCLRColor(0.65, 0.65, 0.65, 1.0)];
     UIStackView *aboutStack = [[UIStackView alloc] initWithArrangedSubviews:@[aboutTitle, aboutText]];
@@ -4864,6 +4940,16 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [[NSUserDefaults standardUserDefaults] setInteger:value forKey:kNCLRResourceConcurrencyKey];
     sender.accessibilityValue = [NSString stringWithFormat:@"%ld", (long)value];
     self.downloadConcurrencyValue.text = [NSString stringWithFormat:@"%ld 路", (long)value];
+}
+
+- (void)wasmMemoryChanged:(UISlider *)sender {
+    NSInteger value = (NSInteger)lroundf(sender.value / (float)kNCLRWasmMemoryStepMib) * kNCLRWasmMemoryStepMib;
+    value = MAX(kNCLRWasmMemoryMinimumMib, MIN(kNCLRWasmMemoryMaximumMib, value));
+    sender.value = (float)value;
+    [[NSUserDefaults standardUserDefaults] setInteger:value forKey:kNCLRWasmMemoryMibKey];
+    NCLRWriteWasmMemoryCap(value);
+    sender.accessibilityValue = [NSString stringWithFormat:@"%ld MB", (long)value];
+    self.wasmMemoryValue.text = [NSString stringWithFormat:@"%ld MB", (long)value];
 }
 
 - (void)themeChanged:(UISegmentedControl *)control {

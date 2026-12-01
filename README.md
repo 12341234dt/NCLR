@@ -96,6 +96,7 @@ bash mods/touch-controller/build.sh                                 # 产出 tou
 - 外接键盘与鼠标
 - 局域网与服务器联机
 - Metal 渲染与高刷新率显示
+- WASM 模组内存上限可调（设置 → WASM 模组内存，256–4096 MB），避免 wasm 组按 4 GiB 预留地址空间
 - TouchController 触控模组：`touch_controller.hmod` 提供摇杆/方向键、攻击使用、跳跃潜行疾跑等按钮，位置由配置文件决定
 
 ## 环境要求
@@ -110,6 +111,16 @@ bash mods/touch-controller/build.sh                                 # 产出 tou
 NCLR 发布的是未签名开发构建，应用需要由使用者使用自己的 Apple 开发者证书或侧载工具重新签名。签名、设备授权和安装过程由使用者自行完成。
 
 安装包只包含 NCLR 项目代码，不包含 Minecraft 游戏文件。首次准备版本时，应用会从官方服务下载所需内容。
+
+## WASM 模组内存
+
+Horizon 运行时为每个 wasm 依赖组分配一块共享线性内存。此前该内存类型不设上限（`maximum = None`），wasmtime 会按 wasm32 的整个 4 GiB 地址空间预留，在 iOS/LiveContainer 上挤占进程余量，导致加载任何 wasm 模组后闪退或卡死（[Issue #4](https://github.com/NativeCraftLauncherRust/NCLR/issues/4)）。
+
+现在引擎把 `horizon-mods.txt` 中的 `wasm.memory_cap_mib` 作为该内存的硬上限：
+
+- 默认 1024 MB。启动器「设置 → WASM 模组内存」可在 256–4096 MB 之间按 256 MB 调节，写入同一文件的 `wasm.memory_cap_mib` 行。
+- 模组在 `horizon-mod.toml` 中声明的 `wasm_memory_mib` 超过上限时按上限加载，不再整组拒绝；运行期越界由 `memory.grow` 返回 -1，交给模组处理。
+- 调低可缓解 iOS 内存压力；调高只放宽上限，不会预占内存。修改在下次启动游戏时生效。
 
 ## 从源码构建
 

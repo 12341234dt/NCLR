@@ -81,10 +81,11 @@ else
     exit 1
 fi
 
-# The mod API's touch hook, which the TouchController .hmod builds against: a
-# hook declaration, its entry point and the call in the touch path. Applied on
-# top of the iOS patch, so it has to come second.
-for patch in mod-api-touch-input; do
+# Patches that build on the iOS one, so they have to come after it: the mod
+# API's touch hook (which the TouchController .hmod builds against) and the
+# wasm group memory limit that keeps a group's linear memory from reserving
+# wasm32's whole 4 GiB address space on iOS.
+for patch in mod-api-touch-input wasm-memory; do
     if (cd "$HORIZON_DIR" && git apply --check "$ROOT/patches/$patch.patch"); then
         (cd "$HORIZON_DIR" && git apply "$ROOT/patches/$patch.patch")
     elif (cd "$HORIZON_DIR" && git apply --reverse --check "$ROOT/patches/$patch.patch"); then
