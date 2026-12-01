@@ -1,8 +1,37 @@
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 55bd735..4182706 100644
+index 55bd735..6701e83 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
-@@ -11333,8 +11333,14 @@ pub(crate) fn run_with(
+@@ -269,6 +269,12 @@ enum Screen {
+     /// Horizon Studio script screen (`studio_screen_open`): canvas draws
+     /// itself, takes input through the screen hooks, does not draw chat.
+     Studio,
++    /// A filled map held up: the map picture the server sent for `id`, drawn
++    /// full screen (NclRf private train: the engine had no map screen, so a
++    /// content mod's magic map could not show its picture).
++    Map {
++        id: i32,
++    },
+ }
+ impl Screen {
+     /// The id native mods see for this screen (`ScreenView.id`, the
+@@ -300,6 +306,7 @@ impl Screen {
+             Screen::Mod => "mod",
+             Screen::HudEditor => "hud_editor",
+             Screen::Studio => "studio",
++            Screen::Map { .. } => "map",
+         }
+     }
+ }
+@@ -5289,6 +5296,7 @@ impl Game<'_> {
+                 self.draw_pad_menu_guide(&mut batch, from);
+             }
+             Screen::Chat => self.draw_chat_screen(&mut batch),
++            Screen::Map { id } => self.draw_map_screen(&mut batch, id),
+             Screen::Playing | Screen::Options | Screen::Win => {}
+         }
+         // ScreenEvent.Render.Post: the open screen has drawn itself and its
+@@ -11333,8 +11341,14 @@ pub(crate) fn run_with(
      crate::game::part_admission::admit_parts(mod_api::__private::mods())?;
      // The structure types those mods registered, handed to the engine before
      // any world opens, as its StructureRegistry reads them.
@@ -50,6 +79,19 @@ index c8bcbfc..889ce15 100644
          let d = self.ui.dispatcher.0.clone();
          let parse = d.parse(command, &self.ui.registries);
          let result = match parse.executable() {
+diff --git a/crates/horizon-client/src/game/blocks/cartography.rs b/crates/horizon-client/src/game/blocks/cartography.rs
+index 3d04a7c..cc60695 100644
+--- a/crates/horizon-client/src/game/blocks/cartography.rs
++++ b/crates/horizon-client/src/game/blocks/cartography.rs
+@@ -159,7 +159,7 @@ impl Game<'_> {
+     /// `(x, y)` drawn `scale` GUI pixels per map pixel. Only those with
+     /// `renderOnFrame` (`MapDecorationType.showOnItemFrame`) are drawn: the
+     /// screen's `map` skips the player arrows and the two markers.
+-    fn draw_map_decorations(&self, batch: &mut HudBatch, id: i32, x: f32, y: f32, scale: f32) {
++    pub(in crate::game) fn draw_map_decorations(&self, batch: &mut HudBatch, id: i32, x: f32, y: f32, scale: f32) {
+         let Some(map) = self.maps.data.get(&id) else {
+             return;
+         };
 diff --git a/crates/horizon-client/src/game/interface/bossbars.rs b/crates/horizon-client/src/game/interface/bossbars.rs
 index 746bb54..7ba9fc7 100644
 --- a/crates/horizon-client/src/game/interface/bossbars.rs
@@ -115,6 +157,128 @@ index 746bb54..7ba9fc7 100644
          if viewer.here {
              for (id, name, progress) in self.raid_bars_at(viewer.uuid) {
                  out.push(Offer {
+diff --git a/crates/horizon-client/src/game/interface/debug_options.rs b/crates/horizon-client/src/game/interface/debug_options.rs
+index 45501d0..c728062 100644
+--- a/crates/horizon-client/src/game/interface/debug_options.rs
++++ b/crates/horizon-client/src/game/interface/debug_options.rs
+@@ -536,7 +536,8 @@ fn debug_options_interrupts(screen: Screen, playing_overlay: bool) -> bool {
+         | Screen::ServerLinks
+         | Screen::ConfirmLink
+         | Screen::DialogWarning
+-        | Screen::Mod => true,
++        | Screen::Mod
++        | Screen::Map { .. } => true,
+         Screen::Chat
+         | Screen::Options
+         | Screen::WorldOptions
+diff --git a/crates/horizon-client/src/game/interface/map_screen.rs b/crates/horizon-client/src/game/interface/map_screen.rs
+new file mode 100644
+index 0000000..b288132
+--- /dev/null
++++ b/crates/horizon-client/src/game/interface/map_screen.rs
+@@ -0,0 +1,46 @@
++//! The filled-map screen (vanilla's `MapScreen`, which the engine did not
++//! have): the map picture the server sent for an id, drawn full screen with
++//! its decorations, and a hint that Escape closes it.
++//!
++//! NclRf private train: a content mod's magic map is a `minecraft:filled_map`
++//! item with a `minecraft:map_id`; the mod sends the 128x128 picture through
++//! `PlayerRef::send_map`, and this screen is what shows it in hand. Vanilla
++//! maps reach the same screen.
++use super::Game;
++use horizon_client::hud::{HudBatch, rgba};
++
++impl Game<'_> {
++    pub(super) fn draw_map_screen(&mut self, batch: &mut HudBatch, id: i32) {
++        let (w, h) = (batch.width, batch.height);
++        let scale = self.map(id).map(|m| m.scale).unwrap_or(0);
++        let atlas = &self.gui.atlas;
++        batch.fill_gradient(
++            atlas,
++            (0.0, 0.0, w, h),
++            rgba(0x10, 0x10, 0x10, 0xC0),
++            rgba(0x10, 0x10, 0x10, 0xD0),
++        );
++        let size = (w.min(h) * 0.82).min(512.0);
++        let x = (w - size) / 2.0;
++        let y = (h - size) / 2.0;
++        if let Some(rect) = self.map_texture(id) {
++            let atlas = &self.gui.atlas;
++            batch.rect_uv(x, y, size, size, rect, u32::MAX);
++            // MapRenderer draws decorations in map pixels scaled by the screen.
++            self.draw_map_decorations(batch, id, x, y, size / 128.0);
++        }
++        let title = format!("Map {} (scale {})", id, scale);
++        let tw = HudBatch::text_width(&self.gui.atlas, &title);
++        batch.text(&self.gui.atlas, &title, (w - tw) / 2.0, y - 16.0, u32::MAX, true);
++        let hint = "Press Esc to close";
++        let hw = HudBatch::text_width(&self.gui.atlas, hint);
++        batch.text(
++            &self.gui.atlas,
++            hint,
++            (w - hw) / 2.0,
++            y + size + 8.0,
++            rgba(0xc0, 0xc0, 0xc0, 255),
++            true,
++        );
++    }
++}
+diff --git a/crates/horizon-client/src/game/interface/play_keys.rs b/crates/horizon-client/src/game/interface/play_keys.rs
+index a2fc208..fca5fce 100644
+--- a/crates/horizon-client/src/game/interface/play_keys.rs
++++ b/crates/horizon-client/src/game/interface/play_keys.rs
+@@ -97,6 +97,7 @@ impl Game<'_> {
+                 Screen::Mod => self.close_mod_screen(),
+                 Screen::Studio => self.close_studio_screen(),
+                 Screen::HudEditor => self.close_hud_editor(),
++                Screen::Map { .. } => self.set_screen(Screen::Playing),
+             },
+             // `checkHotbarKeyPressed`: the keys the controls bind to the off
+             // hand and the hotbar slots, so a rebound key swaps instead of
+diff --git a/crates/horizon-client/src/game/interface/screens.rs b/crates/horizon-client/src/game/interface/screens.rs
+index 1d400d8..dea82d2 100644
+--- a/crates/horizon-client/src/game/interface/screens.rs
++++ b/crates/horizon-client/src/game/interface/screens.rs
+@@ -85,7 +85,8 @@ impl Screen {
+             | Self::CommandBlock
+             | Self::BlockEditor
+             | Self::DebugOptions
+-            | Self::HudEditor => true,
++            | Self::HudEditor
++            | Self::Map { .. } => true,
+         }
+     }
+     /// `Screen.isAllowedInPortal`: `LocalPlayer.handlePortalTransitionEffect`
+@@ -121,7 +122,7 @@ impl Screen {
+             | Self::Mod
+             // The HUD editor shows the HUD it moves.
+             | Self::HudEditor
+-            | Self::Studio | Self::EmoteWheel => false,
++            | Self::Studio | Self::EmoteWheel | Self::Map { .. } => false,
+             // WinScreen.extractBackground: the poem fills the screen with the End portal, the
+             // credits alone blur. Game::menu_blur knows which one rolls.
+             Self::Win => false,
+diff --git a/crates/horizon-client/src/game/items/item_actions.rs b/crates/horizon-client/src/game/items/item_actions.rs
+index c43e34e..d6046b2 100644
+--- a/crates/horizon-client/src/game/items/item_actions.rs
++++ b/crates/horizon-client/src/game/items/item_actions.rs
+@@ -70,6 +70,16 @@ impl Game<'_> {
+                 return Ok(Some(hand));
+             }
+             if self.with_hand(hand, |game| game.use_hand(block_hit.as_ref()))? {
++                // NclRf private train: a filled map held up opens the map
++                // screen (vanilla's MapScreen, which the engine lacked). A
++                // content mod's magic map carries a `minecraft:map_id` and
++                // its picture is sent by the server.
++                if let Some(id) = self
++                    .held()
++                    .and_then(|stack| stack.data().and_then(|data| data.map_id))
++                {
++                    self.set_screen(crate::game::Screen::Map { id });
++                }
+                 return Ok(Some(hand));
+             }
+         }
 diff --git a/crates/horizon-client/src/game/modding/native_dimensions.rs b/crates/horizon-client/src/game/modding/native_dimensions.rs
 index 23deb08..d19195b 100644
 --- a/crates/horizon-client/src/game/modding/native_dimensions.rs
@@ -141,6 +305,51 @@ index 23deb08..d19195b 100644
      let (timelines, clock) = match settings.day_cycle.as_str() {
          "nether" => (json!("#minecraft:in_nether"), None),
          "end" => (json!("#minecraft:in_end"), Some("minecraft:the_end")),
+diff --git a/crates/horizon-client/src/game/network/remote/use_item.rs b/crates/horizon-client/src/game/network/remote/use_item.rs
+index 0d7b914..dfdc8f2 100644
+--- a/crates/horizon-client/src/game/network/remote/use_item.rs
++++ b/crates/horizon-client/src/game/network/remote/use_item.rs
+@@ -22,6 +22,16 @@ impl Game<'_> {
+             yaw: self.yaw,
+             pitch: self.pitch,
+         }));
++        // NclRf private train: a filled map held up opens the map screen
++        // (vanilla's MapScreen, which the engine lacked). The packet above
++        // makes the server send the picture; a content mod's magic map binds
++        // it with `minecraft:map_id`.
++        if let Some(map_id) = held.data().and_then(|data| data.map_id).or_else(|| {
++            self.items().get(&held.item).and_then(|info| info.map_id)
++        }) {
++            self.set_screen(crate::game::Screen::Map { id: map_id });
++            return true;
++        }
+         let Some(info) = self.items().get(&held.item).cloned() else {
+             return false;
+         };
+diff --git a/crates/horizon-client/src/game/runtime/agent/mod.rs b/crates/horizon-client/src/game/runtime/agent/mod.rs
+index c97a594..5f26cdb 100644
+--- a/crates/horizon-client/src/game/runtime/agent/mod.rs
++++ b/crates/horizon-client/src/game/runtime/agent/mod.rs
+@@ -476,6 +476,7 @@ impl Game<'_> {
+             Screen::Mod => "mod",
+             Screen::HudEditor => "hud-editor",
+             Screen::Studio => "studio",
++            Screen::Map { .. } => "map",
+             Screen::EmoteWheel => "emote-wheel",
+         }
+     }
+diff --git a/crates/horizon-client/src/game/runtime/control.rs b/crates/horizon-client/src/game/runtime/control.rs
+index 7c7bdab..9fc29f6 100644
+--- a/crates/horizon-client/src/game/runtime/control.rs
++++ b/crates/horizon-client/src/game/runtime/control.rs
+@@ -1470,6 +1470,7 @@ impl Game<'_> {
+             Screen::Mod => "mod",
+             Screen::HudEditor => "hud-editor",
+             Screen::Studio => "studio",
++            Screen::Map { .. } => "map",
+             Screen::EmoteWheel => "emote-wheel",
+         }
+     }
 diff --git a/crates/horizon-client/src/game/runtime/resource_load.rs b/crates/horizon-client/src/game/runtime/resource_load.rs
 index f644b7b..c1fb471 100644
 --- a/crates/horizon-client/src/game/runtime/resource_load.rs
@@ -290,6 +499,72 @@ index 201ac3b..f225bdc 100644
          );
          let saved_stem = horizon_client::save::world_gen_settings(world_root)
              .and_then(|s| s.get("dimensions")?.get(dim.id()).cloned())
+diff --git a/crates/horizon-client/src/mod_content.rs b/crates/horizon-client/src/mod_content.rs
+index 81990c8..3399f92 100644
+--- a/crates/horizon-client/src/mod_content.rs
++++ b/crates/horizon-client/src/mod_content.rs
+@@ -808,10 +808,16 @@ struct Plan<'a> {
+ /// Component types present in the vanilla item table.
+ pub fn known_components(base: &Path) -> Result<BTreeSet<String>> {
+     let path = base.join("items.json");
+-    if !path.exists() {
+-        return Ok(BTreeSet::new());
+-    }
+-    Ok(component_types(&read_json(&path)?))
++    let mut known = if path.exists() {
++        component_types(&read_json(&path)?)
++    } else {
++        BTreeSet::new()
++    };
++    // NclRf private train: 26.3's `items.json` has no map id on `filled_map`,
++    // but the engine reads `minecraft:map_id` from a stack's data and the
++    // Twilight Forest maps need it to bind their picture. Accept it.
++    known.insert("minecraft:map_id".into());
++    Ok(known)
+ }
+ 
+ fn component_types(map: &J) -> BTreeSet<String> {
+@@ -1710,11 +1716,17 @@ impl<'a> Plan<'a> {
+     /// Adds each new item's copy of its template's entry to a map by name;
+     /// `components` applies the overrides (items.json).
+     fn items(&self, map: &mut J, components: bool) -> Result<()> {
+-        let known = if components {
++        let mut known = if components {
+             component_types(map)
+         } else {
+             BTreeSet::new()
+         };
++        if components {
++            // NclRf private train: the item table carries no map id on
++            // `filled_map`, yet a content map's `minecraft:map_id` binds the
++            // picture the server sends it.
++            known.insert("minecraft:map_id".into());
++        }
+         for i in &self.items {
+             if !components && let Some(block) = &i.block {
+                 map.set(
+diff --git a/crates/horizon-items/src/items.rs b/crates/horizon-items/src/items.rs
+index 28a3859..7dd3845 100644
+--- a/crates/horizon-items/src/items.rs
++++ b/crates/horizon-items/src/items.rs
+@@ -274,6 +274,9 @@ pub struct ItemInfo {
+     pub jukebox_song: Option<String>,
+     /// `crafting_remainder`: what stays in the grid when the item is used in a recipe.
+     pub crafting_remainder: Option<String>,
++    /// `map_id`: the map a filled map item shows by default (NclRf private
++    /// train: content mods' magic maps carry it as a default component).
++    pub map_id: Option<i32>,
+     /// `dye`: the dye colour name (dyes, and anything else with the component).
+     pub dye: Option<String>,
+     /// `cushion/color`: the DyeColor name of a cushion item.
+@@ -1015,6 +1018,7 @@ impl Items {
+                         .as_str()
+                         .map(str::to_owned),
+                     jukebox_song: c["minecraft:jukebox_playable"].as_str().map(str::to_owned),
++                    map_id: c["minecraft:map_id"].as_i64().map(|v| v as i32),
+                     dye: c["minecraft:dye"].as_str().map(str::to_owned),
+                     cushion_color: c["minecraft:cushion/color"].as_str().map(str::to_owned),
+                     block_transformer: c["minecraft:block_transformer"].as_str().map(str::to_owned),
 diff --git a/crates/horizon-mod-package/src/content.rs b/crates/horizon-mod-package/src/content.rs
 index 158b035..47a5adb 100644
 --- a/crates/horizon-mod-package/src/content.rs
