@@ -543,6 +543,20 @@ index 81990c8..3399f92 100644
          for i in &self.items {
              if !components && let Some(block) = &i.block {
                  map.set(
+diff --git a/crates/horizon-client/src/mod_content/entity_sounds.rs b/crates/horizon-client/src/mod_content/entity_sounds.rs
+index a0be852..0657f7e 100644
+--- a/crates/horizon-client/src/mod_content/entity_sounds.rs
++++ b/crates/horizon-client/src/mod_content/entity_sounds.rs
+@@ -42,6 +42,9 @@ pub(super) fn mod_entity_row(
+         }
+     }
+     fields.insert("template".into(), to_raw_value(&t.template).map_err(fail)?);
++    if let Some(texture) = &t.texture {
++        fields.insert("texture".into(), to_raw_value(texture).map_err(fail)?);
++    }
+     if t.sounds != Default::default() {
+         fields.insert("sounds".into(), to_raw_value(&t.sounds).map_err(fail)?);
+     }
 diff --git a/crates/horizon-items/src/items.rs b/crates/horizon-items/src/items.rs
 index 28a3859..7dd3845 100644
 --- a/crates/horizon-items/src/items.rs
@@ -758,6 +772,22 @@ index 158b035..47a5adb 100644
  ];
  
  pub mod entity_sounds;
+diff --git a/crates/horizon-mod-package/src/content/entity_type.rs b/crates/horizon-mod-package/src/content/entity_type.rs
+index 60c910c..36facbc 100644
+--- a/crates/horizon-mod-package/src/content/entity_type.rs
++++ b/crates/horizon-mod-package/src/content/entity_type.rs
+@@ -38,6 +38,11 @@ pub struct EntityType {
+     /// Omitted slots inherit the template selection.
+     #[serde(default)]
+     pub sounds: EntitySounds,
++    /// A texture override for the template's model: an atlas sprite id such as
++    /// `twilightforest:entity/wildboar`. The model stays the template's (NclRf
++    /// private train: the original's own model shapes are not carried).
++    #[serde(default)]
++    pub texture: Option<String>,
+ }
+ 
+ fn deserialize_passenger_attachments<'de, D: serde::Deserializer<'de>>(
 diff --git a/crates/horizon-mod-vocab/src/world/dimension.rs b/crates/horizon-mod-vocab/src/world/dimension.rs
 index d73a1bc..d148616 100644
 --- a/crates/horizon-mod-vocab/src/world/dimension.rs
