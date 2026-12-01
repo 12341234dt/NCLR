@@ -50,7 +50,7 @@ index b20da24..050e91c 100644
  
  #[cfg(target_os = "ios")]
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 7550470..ab2d72c 100644
+index d953278..822f82f 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -1203,8 +1203,10 @@ struct Game<'a> {
@@ -66,16 +66,16 @@ index 7550470..ab2d72c 100644
      #[cfg(target_os = "ios")]
      ios_hardware_mouse: bool,
      menu_escape_touch: Option<u64>,
-@@ -5388,7 +5390,7 @@ impl Game<'_> {
-                     self.touch.draw_menu(&mut batch, &self.gui.atlas, menu_screen);
-                 }
+@@ -5383,7 +5385,7 @@ impl Game<'_> {
              }
+             // A hardware mouse draws the system pointer itself: the game's own
+             // dot only doubles it (and used to sit somewhere else entirely).
 -            if !self.hardware_input_attached() {
 +            if !self.keyboard_mouse_mode() {
                  let (x, y) = self.cursor;
                  batch.fill(&self.gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
                  batch.fill(&self.gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));
-@@ -9088,6 +9090,12 @@ impl Game<'_> {
+@@ -9083,6 +9085,12 @@ impl Game<'_> {
              self.pad_radial_cancel();
          }
          if let WindowEvent::Focused(false) = &event {
@@ -88,7 +88,7 @@ index 7550470..ab2d72c 100644
              self.reset_touchpad_context(event_loop, None);
              self.modifiers = winit::keyboard::ModifiersState::empty();
              self.physical_keys.clear();
-@@ -10352,18 +10360,10 @@ impl Game<'_> {
+@@ -10347,18 +10355,10 @@ impl Game<'_> {
                      self.sync_ime();
                      #[cfg(target_os = "ios")]
                      {
@@ -111,7 +111,7 @@ index 7550470..ab2d72c 100644
                          let mouse = crate::entry::ios_hardware_mouse();
                          if self.ios_hardware_mouse && !mouse {
                              self.captured = false;
-@@ -10880,7 +10880,9 @@ impl<'a> Game<'a> {
+@@ -10875,7 +10875,9 @@ impl<'a> Game<'a> {
              touch_attack_down: false,
              pixel_touch: Default::default(),
              pixel_inventory: None,
@@ -123,7 +123,7 @@ index 7550470..ab2d72c 100644
              ios_hardware_mouse: false,
              menu_escape_touch: None,
 diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
-index b6c4cc0..cb3d2b4 100644
+index 9fed956..43ea9a1 100644
 --- a/crates/horizon-client/src/game/interface/pointer_capture.rs
 +++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
 @@ -8,13 +8,55 @@ fn studio_suppresses_focus_pause(replay_active: bool, freecam_active: bool) -> b

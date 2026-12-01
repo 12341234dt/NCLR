@@ -43,7 +43,7 @@ index ff37889..c6173fa 100644
                      let models = reducible_model_sprites(root, &images, &bordered);
                      let layout = Self::layout_reducing_models(
 diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
-index 87222a4..fdaf3f4 100644
+index 652085f..9cbbf24 100644
 --- a/crates/horizon-client-render/src/touch.rs
 +++ b/crates/horizon-client-render/src/touch.rs
 @@ -15,6 +15,7 @@ mod draw;
@@ -64,7 +64,7 @@ index 87222a4..fdaf3f4 100644
      pending: PadState,
      /// Key or action presses for the game's key bindings: (token, down).
 diff --git a/crates/horizon-client-render/src/touch/layout.rs b/crates/horizon-client-render/src/touch/layout.rs
-index 8a9a2ec..2236c21 100644
+index c862c37..ea75d7b 100644
 --- a/crates/horizon-client-render/src/touch/layout.rs
 +++ b/crates/horizon-client-render/src/touch/layout.rs
 @@ -107,7 +107,7 @@ impl Control {
@@ -77,7 +77,7 @@ index 8a9a2ec..2236c21 100644
              "move" | "forward" | "back" | "left" | "right" => Some(Self::Move),
              "sprint" => Some(Self::Sprint),
 diff --git a/crates/horizon-client-render/src/touch/pixel_controls.rs b/crates/horizon-client-render/src/touch/pixel_controls.rs
-index 27e4065..7a44a9b 100644
+index cf86695..c019faf 100644
 --- a/crates/horizon-client-render/src/touch/pixel_controls.rs
 +++ b/crates/horizon-client-render/src/touch/pixel_controls.rs
 @@ -45,6 +45,9 @@ impl TouchControls {
@@ -1153,7 +1153,7 @@ index 0000000..87a161a
 +    }
 +}
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 901b7c5..2bf107e 100644
+index 6f999cb..eb75f47 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -1124,6 +1124,10 @@ struct Game<'a> {
@@ -1203,10 +1203,10 @@ index 901b7c5..2bf107e 100644
 +                    size[0].max(1) as f32 / size[1].max(1) as f32,
 +                );
 +            } else if !self.hardware_input_attached() {
-                 let [x, y, w, h] = self.touch.settings.menu_escape_rect(
-                     menu_inventory, batch.width, batch.height,
-                 );
-@@ -9068,6 +9086,7 @@ impl Game<'_> {
+                 self.touch.draw_menu_escape(&mut batch, &self.gui.atlas, menu_inventory);
+                 let menu_screen = match self.screen {
+                     Screen::Inventory | Screen::Creative => Some(0),
+@@ -9065,6 +9083,7 @@ impl Game<'_> {
              self.pad_radial_cancel();
          }
          if let WindowEvent::Focused(false) = &event {
@@ -1214,7 +1214,7 @@ index 901b7c5..2bf107e 100644
              self.modifiers = winit::keyboard::ModifiersState::empty();
              self.physical_keys.clear();
              self.physical_buttons.clear();
-@@ -9423,7 +9442,7 @@ impl Game<'_> {
+@@ -9420,7 +9439,7 @@ impl Game<'_> {
                  && !self.pad_synthetic_input()
                  && let Some(screen) = self.screen_view_now()
              {
@@ -1223,7 +1223,7 @@ index 901b7c5..2bf107e 100644
                  let mut canceled = false;
                  if *state == ElementState::Pressed {
                      self.native_screen_mouse_button_pressed_pre(
-@@ -9607,7 +9626,7 @@ impl Game<'_> {
+@@ -9604,7 +9623,7 @@ impl Game<'_> {
                          self.native_screen_mouse_scrolled_pre(
                              &screen,
                              [scaled(raw_x), scaled(raw_y)],
@@ -1232,7 +1232,7 @@ index 901b7c5..2bf107e 100644
                              &mut canceled,
                          );
                          if canceled {
-@@ -10802,6 +10821,10 @@ impl<'a> Game<'a> {
+@@ -10799,6 +10818,10 @@ impl<'a> Game<'a> {
              ime_area: None,
              focus_lost: None,
              modifiers: winit::keyboard::ModifiersState::empty(),
@@ -1243,7 +1243,7 @@ index 901b7c5..2bf107e 100644
              fullscreen: horizon_client::window::FullscreenState::new(false),
              video_modes: Default::default(),
              mouse: MouseLook::default(),
-@@ -10840,13 +10863,13 @@ impl<'a> Game<'a> {
+@@ -10837,13 +10860,13 @@ impl<'a> Game<'a> {
              last_input: now,
              pad: Default::default(),
              touch: {
@@ -1534,7 +1534,7 @@ index a2fc208..d0faf4d 100644
              }
              KeyCode::Digit1
 diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
-index bf17c24..d21af67 100644
+index cd205e5..d712946 100644
 --- a/crates/horizon-client/src/game/interface/pointer_capture.rs
 +++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
 @@ -1,6 +1,7 @@
@@ -1579,7 +1579,7 @@ index bf17c24..d21af67 100644
              return;
          }
          if self.pixel_hotbar_touch(touch, point, [width, height]) {
-@@ -718,3 +722,234 @@ mod tests {
+@@ -733,3 +737,234 @@ mod tests {
  #[cfg(test)]
  #[path = "tests/scoping_look_tests.rs"]
  mod scoping_look_tests;

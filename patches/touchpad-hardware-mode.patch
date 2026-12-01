@@ -1,5 +1,5 @@
 diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
-index fdaf3f4..9efe0da 100644
+index 9cbbf24..3e2d086 100644
 --- a/crates/horizon-client-render/src/touch.rs
 +++ b/crates/horizon-client-render/src/touch.rs
 @@ -138,6 +138,8 @@ pub struct TouchControls {
@@ -280,7 +280,7 @@ index 87a161a..2f34dcb 100644
          let file = format!(
              r#"{{
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 2bf107e..7550470 100644
+index eb75f47..d953278 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -1203,7 +1203,7 @@ struct Game<'a> {
@@ -306,19 +306,19 @@ index 2bf107e..7550470 100644
 -                        size[0].max(1) as f32 / size[1].max(1) as f32,
 -                    );
 -                }
-             }
++            }
 +            if !self.ui.hide_gui && !self.gui_takes_touch() && !self.touch.auxiliary_only {
 +                self.touch.draw_touchpad(
 +                    &mut batch, &self.gui.atlas,
 +                    horizon_client_render::touch::touchpad::Context::World,
 +                    size[0].max(1) as f32 / size[1].max(1) as f32,
 +                );
-+            }
-+        }
-+        if !self.default_touch_ui_hidden() {
-+            self.draw_pixel_inventory_touch(&mut batch);
+             }
          }
 -        self.draw_pixel_inventory_touch(&mut batch);
++        if !self.default_touch_ui_hidden() {
++            self.draw_pixel_inventory_touch(&mut batch);
++        }
          // A visible pointer and back button for touch menus: the finger drags
          // the cursor, a lift clicks where it sits, and the top-left ESC box
          // leaves an inventory or pause screen.
@@ -334,25 +334,10 @@ index 2bf107e..7550470 100644
                  );
 -            } else if !self.hardware_input_attached() {
 +            } else if !self.default_touch_ui_hidden() {
-                 let [x, y, w, h] = self.touch.settings.menu_escape_rect(
-                     menu_inventory, batch.width, batch.height,
-                 );
-@@ -5388,9 +5388,11 @@ impl Game<'_> {
-                     self.touch.draw_menu(&mut batch, &self.gui.atlas, menu_screen);
-                 }
-             }
--            let (x, y) = self.cursor;
--            batch.fill(&self.gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
--            batch.fill(&self.gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));
-+            if !self.hardware_input_attached() {
-+                let (x, y) = self.cursor;
-+                batch.fill(&self.gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
-+                batch.fill(&self.gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));
-+            }
-         }
-         batch
-     }
-@@ -10353,9 +10355,13 @@ impl Game<'_> {
+                 self.touch.draw_menu_escape(&mut batch, &self.gui.atlas, menu_inventory);
+                 let menu_screen = match self.screen {
+                     Screen::Inventory | Screen::Creative => Some(0),
+@@ -10350,9 +10350,13 @@ impl Game<'_> {
                          let attached = crate::entry::ios_hardware_input();
                          if attached != self.ios_hardware_input {
                              self.ios_hardware_input = attached;
@@ -368,7 +353,7 @@ index 2bf107e..7550470 100644
                          }
                          let mouse = crate::entry::ios_hardware_mouse();
 diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
-index d21af67..b6c4cc0 100644
+index d712946..9fed956 100644
 --- a/crates/horizon-client/src/game/interface/pointer_capture.rs
 +++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
 @@ -13,6 +13,10 @@ impl Game<'_> {
@@ -436,7 +421,7 @@ index d21af67..b6c4cc0 100644
              let gui = horizon_client_render::hud::HudBatch::new(
                  [width, height],
                  self.settings.gui_scale_inputs(),
-@@ -740,7 +760,7 @@ impl Game<'_> {
+@@ -755,7 +775,7 @@ impl Game<'_> {
      }
  
      fn active_touchpad_context(&self) -> Option<TouchpadContext> {
