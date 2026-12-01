@@ -115,6 +115,32 @@ index 746bb54..7ba9fc7 100644
          if viewer.here {
              for (id, name, progress) in self.raid_bars_at(viewer.uuid) {
                  out.push(Offer {
+diff --git a/crates/horizon-client/src/game/modding/native_dimensions.rs b/crates/horizon-client/src/game/modding/native_dimensions.rs
+index 23deb08..d19195b 100644
+--- a/crates/horizon-client/src/game/modding/native_dimensions.rs
++++ b/crates/horizon-client/src/game/modding/native_dimensions.rs
+@@ -59,6 +59,21 @@ fn dimension_type(settings: &DimensionSettings) -> Value {
+     if let Some(height) = settings.cloud_height {
+         attributes.insert("minecraft:visual/cloud_height".into(), json!(height));
+     }
++    if let Some(factor) = settings.sky_light_factor {
++        attributes.insert("minecraft:visual/sky_light_factor".into(), json!(factor));
++    }
++    if let Some(brightness) = settings.star_brightness {
++        attributes.insert("minecraft:visual/star_brightness".into(), json!(brightness));
++    }
++    if let Some(color) = &settings.sky_light_color {
++        attributes.insert("minecraft:visual/sky_light_color".into(), json!(color));
++    }
++    if let Some(color) = &settings.ambient_light_color {
++        attributes.insert("minecraft:visual/ambient_light_color".into(), json!(color));
++    }
++    if let Some(color) = &settings.cloud_color {
++        attributes.insert("minecraft:visual/cloud_color".into(), json!(color));
++    }
+     let (timelines, clock) = match settings.day_cycle.as_str() {
+         "nether" => (json!("#minecraft:in_nether"), None),
+         "end" => (json!("#minecraft:in_end"), Some("minecraft:the_end")),
 diff --git a/crates/horizon-client/src/game/runtime/resource_load.rs b/crates/horizon-client/src/game/runtime/resource_load.rs
 index f644b7b..c1fb471 100644
 --- a/crates/horizon-client/src/game/runtime/resource_load.rs
@@ -457,6 +483,39 @@ index 158b035..47a5adb 100644
  ];
  
  pub mod entity_sounds;
+diff --git a/crates/horizon-mod-vocab/src/world/dimension.rs b/crates/horizon-mod-vocab/src/world/dimension.rs
+index d73a1bc..d148616 100644
+--- a/crates/horizon-mod-vocab/src/world/dimension.rs
++++ b/crates/horizon-mod-vocab/src/world/dimension.rs
+@@ -195,6 +195,16 @@ pub struct DimensionSettings {
+     pub fog_color: Option<String>,
+     /// `minecraft:visual/cloud_height`: the clouds' height in blocks; None is the Overworld's.
+     pub cloud_height: Option<f32>,
++    /// `minecraft:visual/sky_light_factor`: how bright daylight is here (0 to 1); None is the Overworld's.
++    pub sky_light_factor: Option<f32>,
++    /// `minecraft:visual/star_brightness`: how bright the stars are at night (0 to 1); None is the Overworld's.
++    pub star_brightness: Option<f32>,
++    /// `minecraft:visual/sky_light_color` as `#rrggbb`: what daylight tints blocks; None is the Overworld's.
++    pub sky_light_color: Option<String>,
++    /// `minecraft:visual/ambient_light_color` as `#rrggbb`: the ambient light colour; None is the Overworld's.
++    pub ambient_light_color: Option<String>,
++    /// `minecraft:visual/cloud_color` as `#aarrggbb`: the cloud colour (alpha 0 hides clouds); None is the Overworld's.
++    pub cloud_color: Option<String>,
+     /// The timelines and default clock the dimension type names: `overworld` (the day and moon
+     /// cycles, the villagers' schedule and the Overworld's clock), `nether` (the villagers'
+     /// schedule only, no clock), `end` (the End's timeline and clock) or `none`. They set the
+@@ -248,6 +258,11 @@ impl Default for DimensionSettings {
+             sky_color: None,
+             fog_color: None,
+             cloud_height: None,
++            sky_light_factor: None,
++            star_brightness: None,
++            sky_light_color: None,
++            ambient_light_color: None,
++            cloud_color: None,
+             day_cycle: "overworld".into(),
+         }
+     }
 diff --git a/crates/horizon-world/src/worldgen/overrides.rs b/crates/horizon-world/src/worldgen/overrides.rs
 index 814c838..f198b15 100644
 --- a/crates/horizon-world/src/worldgen/overrides.rs
