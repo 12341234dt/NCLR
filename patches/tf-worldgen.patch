@@ -1,5 +1,5 @@
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 55bd735..6701e83 100644
+index 55bd735..eb69d36 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -269,6 +269,12 @@ enum Screen {
@@ -23,7 +23,42 @@ index 55bd735..6701e83 100644
          }
      }
  }
-@@ -5289,6 +5296,7 @@ impl Game<'_> {
+@@ -1143,6 +1150,14 @@ struct Game<'a> {
+     /// `horizon-ctl gpu-passes detail`: also dispatch times and counters.
+     gpu_pass_detail: bool,
+     screen: Screen,
++    /// The item id whose `minecraft:map_id` opened the map screen, for its
++    /// title (NclRf private train: a content mod's magic map names itself).
++    map_item: Option<String>,
++    /// A map the player is holding up in front of the camera: the map id, the
++    /// item id for the title, and the ticks left. Drawn over the HUD while the
++    /// player keeps playing (NclRf private train: the original's held map
++    /// look, not the vanilla full-screen map screen).
++    held_map: Option<(i32, String, u32)>,
+     screen_state: screen_build::ScreenState,
+     window: Option<Arc<Window>>,
+     /// What `window_resize` last reported: the physical size and the GUI settings behind the scaled size.
+@@ -4483,6 +4498,7 @@ impl Game<'_> {
+     }
+     fn tick(&mut self) -> Result<()> {
+         self.expire_client_cracks();
++        self.tick_held_map();
+         if self.agent.hold_server {
+             return Ok(());
+         }
+@@ -5205,6 +5221,11 @@ impl Game<'_> {
+         // The mod layers above the last vanilla layer drawn.
+         self.draw_mod_gui_layers(None, &mut batch);
+         self.hud_layer_next = None;
++        // A map held up in front of the camera draws over the HUD, as the
++        // original's magic map does (NclRf private train).
++        if self.screen == Screen::Playing {
++            self.draw_held_map(&mut batch);
++        }
+         // Screen.extractBlurredBackground blurs the world and HUD, while the
+         // screen's background, widgets, toasts and debug overlay stay sharp.
+         batch.blur_at = batch.vertices.len() as u32;
+@@ -5289,6 +5310,7 @@ impl Game<'_> {
                  self.draw_pad_menu_guide(&mut batch, from);
              }
              Screen::Chat => self.draw_chat_screen(&mut batch),
@@ -31,7 +66,16 @@ index 55bd735..6701e83 100644
              Screen::Playing | Screen::Options | Screen::Win => {}
          }
          // ScreenEvent.Render.Post: the open screen has drawn itself and its
-@@ -11333,8 +11341,14 @@ pub(crate) fn run_with(
+@@ -10716,6 +10738,8 @@ impl<'a> Game<'a> {
+             gpu_passes: false,
+             gpu_pass_detail: false,
+             screen: Screen::Playing,
++            map_item: None,
++            held_map: None,
+             screen_state: screen_build::ScreenState::default(),
+             window: None,
+             resize_state: None,
+@@ -11333,8 +11357,14 @@ pub(crate) fn run_with(
      crate::game::part_admission::admit_parts(mod_api::__private::mods())?;
      // The structure types those mods registered, handed to the engine before
      // any world opens, as its StructureRegistry reads them.
@@ -173,54 +217,173 @@ index 45501d0..c728062 100644
          | Screen::WorldOptions
 diff --git a/crates/horizon-client/src/game/interface/map_screen.rs b/crates/horizon-client/src/game/interface/map_screen.rs
 new file mode 100644
-index 0000000..b288132
+index 0000000..5f97dae
 --- /dev/null
 +++ b/crates/horizon-client/src/game/interface/map_screen.rs
-@@ -0,0 +1,46 @@
-+//! The filled-map screen (vanilla's `MapScreen`, which the engine did not
-+//! have): the map picture the server sent for an id, drawn full screen with
-+//! its decorations, and a hint that Escape closes it.
-+//!
-+//! NclRf private train: a content mod's magic map is a `minecraft:filled_map`
-+//! item with a `minecraft:map_id`; the mod sends the 128x128 picture through
-+//! `PlayerRef::send_map`, and this screen is what shows it in hand. Vanilla
-+//! maps reach the same screen.
+@@ -0,0 +1,165 @@
++//! Maps held up in front of the camera (NclRf private train; the engine had
++//! no `MapScreen`). A filled map carries a `minecraft:map_id`; the server sends
++//! its 128x128 picture through `PlayerRef::send_map`. Using such an item makes
++//! this screen's drawing appear as a parchment-framed map over the HUD while
++//! the player keeps playing, the way the original Twilight Forest magic map is
++//! held in hand: the item's own name below it and the player's arrow at the
++//! centre (the picture is centred on the player when it is sent). The boss
++//! markers are baked into the picture by the content mod.
 +use super::Game;
 +use horizon_client::hud::{HudBatch, rgba};
 +
++/// How many ticks a held map stays up after use (10 seconds).
++const HELD_MAP_TICKS: u32 = 200;
++
 +impl Game<'_> {
-+    pub(super) fn draw_map_screen(&mut self, batch: &mut HudBatch, id: i32) {
++    /// The map `id` held up in front of the camera, titled by `item`.
++    pub(super) fn show_held_map(&mut self, id: i32, item: String) {
++        self.held_map = Some((id, item, HELD_MAP_TICKS));
++    }
++
++    /// Count the held map's display time down.
++    pub(super) fn tick_held_map(&mut self) {
++        if let Some((_, _, ticks)) = &mut self.held_map {
++            *ticks = ticks.saturating_sub(1);
++            if *ticks == 0 {
++                self.held_map = None;
++            }
++        }
++    }
++
++    /// The held map's item name, from its item id.
++    fn map_lang_name(item: &str) -> String {
++        let (namespace, path) = item.split_once(':').unwrap_or(("minecraft", item));
++        // A blank content map shows the filled map's name once opened.
++        let filled = match path {
++            "magic_map" => "filled_magic_map",
++            "maze_map" => "filled_maze_map",
++            "ore_map" => "filled_ore_map",
++            "boss_map" => "filled_boss_map",
++            other => other,
++        };
++        horizon_client::lang::get(&format!("item.{namespace}.{filled}"))
++    }
++
++    /// A map drawn as a parchment-framed picture with a shadow, its title and
++    /// the player's own arrow at the centre.
++    fn draw_map_picture(&mut self, batch: &mut HudBatch, id: i32, item: &str, hint: bool) {
 +        let (w, h) = (batch.width, batch.height);
-+        let scale = self.map(id).map(|m| m.scale).unwrap_or(0);
-+        let atlas = &self.gui.atlas;
-+        batch.fill_gradient(
-+            atlas,
-+            (0.0, 0.0, w, h),
-+            rgba(0x10, 0x10, 0x10, 0xC0),
-+            rgba(0x10, 0x10, 0x10, 0xD0),
-+        );
-+        let size = (w.min(h) * 0.82).min(512.0);
++        let size = (w.min(h) * 0.86).min(600.0);
++        let frame = 12.0;
 +        let x = (w - size) / 2.0;
-+        let y = (h - size) / 2.0;
++        let y = (h - size) / 2.0 - 14.0;
++        let atlas = &self.gui.atlas;
++        // Soft shadow, dark wooden border, parchment rim, inner edge.
++        batch.fill(
++            atlas,
++            x - frame - 8.0,
++            y - frame - 8.0,
++            size + 2.0 * frame + 16.0,
++            size + 2.0 * frame + 16.0,
++            rgba(0x00, 0x00, 0x00, 0x70),
++        );
++        batch.fill(
++            atlas,
++            x - frame,
++            y - frame,
++            size + 2.0 * frame,
++            size + 2.0 * frame,
++            rgba(0x3b, 0x2a, 0x16, 0xff),
++        );
++        batch.fill(
++            atlas,
++            x - frame + 3.0,
++            y - frame + 3.0,
++            size + 2.0 * frame - 6.0,
++            size + 2.0 * frame - 6.0,
++            rgba(0xd9, 0xc4, 0x96, 0xff),
++        );
++        batch.fill(
++            atlas,
++            x - 2.0,
++            y - 2.0,
++            size + 4.0,
++            size + 4.0,
++            rgba(0x2a, 0x1c, 0x0e, 0xff),
++        );
 +        if let Some(rect) = self.map_texture(id) {
-+            let atlas = &self.gui.atlas;
 +            batch.rect_uv(x, y, size, size, rect, u32::MAX);
 +            // MapRenderer draws decorations in map pixels scaled by the screen.
 +            self.draw_map_decorations(batch, id, x, y, size / 128.0);
 +        }
-+        let title = format!("Map {} (scale {})", id, scale);
++        // The player's own arrow: the picture is centred on the player, so the
++        // arrow sits at the centre, like vanilla's player decoration.
++        let unit = (size / 128.0).max(1.5);
++        let (cx, cy) = (x + size / 2.0, y + size / 2.0);
++        let atlas = &self.gui.atlas;
++        for (offset, color) in [(1.0f32, rgba(0x20, 0x20, 0x20, 0xff)), (0.0f32, u32::MAX)] {
++            for (row, width) in [(0.0f32, 2.0f32), (1.0, 4.0), (2.0, 6.0), (3.0, 8.0)] {
++                batch.fill(
++                    atlas,
++                    cx - width * unit / 2.0 + offset,
++                    cy - (6.0 - row) * unit + offset,
++                    width * unit,
++                    unit,
++                    color,
++                );
++            }
++            batch.fill(
++                atlas,
++                cx - unit + offset,
++                cy + offset,
++                unit * 2.0,
++                unit * 4.0,
++                color,
++            );
++        }
++        let title = Self::map_lang_name(item);
 +        let tw = HudBatch::text_width(&self.gui.atlas, &title);
-+        batch.text(&self.gui.atlas, &title, (w - tw) / 2.0, y - 16.0, u32::MAX, true);
-+        let hint = "Press Esc to close";
-+        let hw = HudBatch::text_width(&self.gui.atlas, hint);
 +        batch.text(
 +            &self.gui.atlas,
-+            hint,
-+            (w - hw) / 2.0,
-+            y + size + 8.0,
-+            rgba(0xc0, 0xc0, 0xc0, 255),
++            &title,
++            (w - tw) / 2.0,
++            y + size + frame + 10.0,
++            u32::MAX,
 +            true,
 +        );
++        if hint {
++            let hint = "Press Esc to close";
++            let hw = HudBatch::text_width(&self.gui.atlas, hint);
++            batch.text(
++                &self.gui.atlas,
++                hint,
++                (w - hw) / 2.0,
++                y + size + frame + 30.0,
++                rgba(0xc0, 0xc0, 0xc0, 255),
++                true,
++            );
++        }
++    }
++
++    /// A map held up in front of the player: smaller than the old screen map
++    /// and drawn over the HUD, with no screen opened.
++    pub(super) fn draw_held_map(&mut self, batch: &mut HudBatch) {
++        let Some((id, item, _)) = self.held_map.clone() else {
++            return;
++        };
++        self.draw_map_picture(batch, id, &item, false);
++    }
++
++    /// The full-screen map screen (kept for a `Screen::Map`).
++    pub(super) fn draw_map_screen(&mut self, batch: &mut HudBatch, id: i32) {
++        let (w, h) = (batch.width, batch.height);
++        batch.fill_gradient(
++            &self.gui.atlas,
++            (0.0, 0.0, w, h),
++            rgba(0x10, 0x10, 0x10, 0xC0),
++            rgba(0x10, 0x10, 0x10, 0xD0),
++        );
++        let item = self
++            .map_item
++            .clone()
++            .unwrap_or_else(|| "minecraft:filled_map".to_owned());
++        self.draw_map_picture(batch, id, &item, true);
 +    }
 +}
 diff --git a/crates/horizon-client/src/game/interface/play_keys.rs b/crates/horizon-client/src/game/interface/play_keys.rs
@@ -259,10 +422,10 @@ index 1d400d8..dea82d2 100644
              // credits alone blur. Game::menu_blur knows which one rolls.
              Self::Win => false,
 diff --git a/crates/horizon-client/src/game/items/item_actions.rs b/crates/horizon-client/src/game/items/item_actions.rs
-index c43e34e..d6046b2 100644
+index c43e34e..fe207dc 100644
 --- a/crates/horizon-client/src/game/items/item_actions.rs
 +++ b/crates/horizon-client/src/game/items/item_actions.rs
-@@ -70,6 +70,16 @@ impl Game<'_> {
+@@ -70,6 +70,21 @@ impl Game<'_> {
                  return Ok(Some(hand));
              }
              if self.with_hand(hand, |game| game.use_hand(block_hit.as_ref()))? {
@@ -274,11 +437,153 @@ index c43e34e..d6046b2 100644
 +                    .held()
 +                    .and_then(|stack| stack.data().and_then(|data| data.map_id))
 +                {
-+                    self.set_screen(crate::game::Screen::Map { id });
++                    self.map_item = self.held().map(|stack| stack.item.to_string());
++                    let item = self
++                        .held()
++                        .map(|stack| stack.item.to_string())
++                        .unwrap_or_default();
++                    self.show_held_map(id, item);
 +                }
                  return Ok(Some(hand));
              }
          }
+diff --git a/crates/horizon-client/src/game/items/item_use.rs b/crates/horizon-client/src/game/items/item_use.rs
+index 9d8f9e2..fcd3ff0 100644
+--- a/crates/horizon-client/src/game/items/item_use.rs
++++ b/crates/horizon-client/src/game/items/item_use.rs
+@@ -46,6 +46,18 @@ pub(super) fn interact_vibrations(stack: &ItemStack, default: Option<bool>) -> b
+ }
+ 
+ impl Game<'_> {
++    /// A bow by its id, or a mod's bow carrying the `horizon:bow` marker
++    /// component (a content item's bow has a mod id, not `minecraft:bow`).
++    fn is_bow_item(&self, stack: &ItemStack) -> bool {
++        &*stack.item == "minecraft:bow"
++            // NclRf private train: a content mod's bow (`twilightforest:triple_bow`).
++            || stack.item.ends_with("_bow")
++            || self.items().get(&stack.item).is_some_and(|info| info.is_bow)
++            || stack
++                .data()
++                .is_some_and(|data| data.other("horizon:bow").is_some())
++    }
++
+     /// Resolve an item's animation once for the caller's rendering decision.
+     pub(super) fn item_use_animation(&self, stack: &ItemStack) -> UseAnimation {
+         self.item_use_state(stack).animation()
+@@ -57,15 +69,18 @@ impl Game<'_> {
+         let info = self.items().get(&stack.item);
+         let kinetic =
+             horizon_client::spear::UseTiming::of_stack(stack, info.and_then(|i| i.kinetic_timing));
+-        let fixed = match &*stack.item {
+-            "minecraft:bow" => Some(UseAnimation::Bow),
+-            "minecraft:crossbow" => Some(UseAnimation::Crossbow),
+-            "minecraft:trident" => Some(UseAnimation::Trident),
+-            "minecraft:brush" => Some(UseAnimation::Brush),
+-            "minecraft:spyglass" => Some(UseAnimation::Spyglass),
+-            "minecraft:goat_horn" => Some(UseAnimation::TootHorn),
+-            _ if info.is_some_and(|i| i.bundle) => Some(UseAnimation::Bundle),
+-            _ => None,
++        let fixed = if self.is_bow_item(stack) {
++            Some(UseAnimation::Bow)
++        } else {
++            match &*stack.item {
++                "minecraft:crossbow" => Some(UseAnimation::Crossbow),
++                "minecraft:trident" => Some(UseAnimation::Trident),
++                "minecraft:brush" => Some(UseAnimation::Brush),
++                "minecraft:spyglass" => Some(UseAnimation::Spyglass),
++                "minecraft:goat_horn" => Some(UseAnimation::TootHorn),
++                _ if info.is_some_and(|i| i.bundle) => Some(UseAnimation::Bundle),
++                _ => None,
++            }
+         };
+         let data = stack.data();
+         let mut animation = fixed.unwrap_or_else(|| {
+@@ -132,25 +147,29 @@ impl Game<'_> {
+     pub(super) fn use_duration(&self, stack: &ItemStack) -> i32 {
+         let info = self.items().get(&stack.item);
+         let (patched_ticks, patched_blocks) = horizon_client::item_sync::patched_use(stack);
+-        let mut duration = match &*stack.item {
+-            "minecraft:bow" | "minecraft:crossbow" | "minecraft:trident" => 72_000,
+-            "minecraft:spyglass" => 1200,
+-            "minecraft:brush" => 200,
+-            _ if info.is_some_and(|i| i.bundle) => 200,
+-            "minecraft:ender_eye" => 0,
+-            "minecraft:goat_horn" => self.native_item_instrument_duration(stack),
+-            _ => {
+-                if let Some(ticks) = patched_ticks {
+-                    ticks
+-                } else if let Some(consumable) = self.consumable(stack) {
+-                    consumable.ticks()
+-                } else if patched_blocks
+-                    || self.stack_carries_blocks_attacks(stack, info)
+-                    || stack.carries_component(info, "minecraft:kinetic_weapon")
+-                {
+-                    72_000
+-                } else {
+-                    0
++        let mut duration = if self.is_bow_item(stack) {
++            72_000
++        } else {
++            match &*stack.item {
++                "minecraft:crossbow" | "minecraft:trident" => 72_000,
++                "minecraft:spyglass" => 1200,
++                "minecraft:brush" => 200,
++                _ if info.is_some_and(|i| i.bundle) => 200,
++                "minecraft:ender_eye" => 0,
++                "minecraft:goat_horn" => self.native_item_instrument_duration(stack),
++                _ => {
++                    if let Some(ticks) = patched_ticks {
++                        ticks
++                    } else if let Some(consumable) = self.consumable(stack) {
++                        consumable.ticks()
++                    } else if patched_blocks
++                        || self.stack_carries_blocks_attacks(stack, info)
++                        || stack.carries_component(info, "minecraft:kinetic_weapon")
++                    {
++                        72_000
++                    } else {
++                        0
++                    }
+                 }
+             }
+         };
+@@ -354,7 +373,7 @@ impl Game<'_> {
+             });
+             if let Some((uuid, name)) = &player
+                 && !hand_changed
+-                && &*stack.item == "minecraft:bow"
++                && game.is_bow_item(&stack)
+                 && let Some(arrow) = game
+                     .projectile_slot("minecraft:bow")
+                     .and_then(|slot| game.stack_in(slot).map(|s| s.item.clone()))
+diff --git a/crates/horizon-client/src/game/items/use_hand.rs b/crates/horizon-client/src/game/items/use_hand.rs
+index 4533b28..e238079 100644
+--- a/crates/horizon-client/src/game/items/use_hand.rs
++++ b/crates/horizon-client/src/game/items/use_hand.rs
+@@ -537,7 +537,7 @@ impl Game<'_> {
+             self.use_instrument(&stack);
+             return Ok(true);
+         }
+-        if !on_block && &*stack.item == "minecraft:bow" {
++        if !on_block && (&*stack.item == "minecraft:bow" || stack.item.ends_with("_bow")) {
+             // BowItem.use: ArrowNockEvent, then FAIL without ammunition.
+             let found_projectile = self.get_projectile(&stack).is_some();
+             let has_ammo = found_projectile || self.creative;
+diff --git a/crates/horizon-client/src/game/items/using_item.rs b/crates/horizon-client/src/game/items/using_item.rs
+index 3623060..a5fb2ef 100644
+--- a/crates/horizon-client/src/game/items/using_item.rs
++++ b/crates/horizon-client/src/game/items/using_item.rs
+@@ -251,7 +251,9 @@ impl Game<'_> {
+         let canceled = !hand_changed && !self.use_item_stopped(stack, ticks);
+         let (release, spyglass) = item_use::release_parts(canceled, hand_changed);
+         match &*stack.item {
+-            "minecraft:bow" if release => self.release_bow(stack, self.ticks_held(stack, ticks)),
++            _ if release && (&*stack.item == "minecraft:bow" || stack.item.ends_with("_bow")) => {
++                self.release_bow(stack, self.ticks_held(stack, ticks));
++            }
+             "minecraft:trident" if release => self.release_trident(self.ticks_held(stack, ticks)),
+             "minecraft:spyglass" if spyglass => self.stop_spyglass(),
+             _ => {}
 diff --git a/crates/horizon-client/src/game/modding/native_dimensions.rs b/crates/horizon-client/src/game/modding/native_dimensions.rs
 index 23deb08..d19195b 100644
 --- a/crates/horizon-client/src/game/modding/native_dimensions.rs
@@ -305,11 +610,24 @@ index 23deb08..d19195b 100644
      let (timelines, clock) = match settings.day_cycle.as_str() {
          "nether" => (json!("#minecraft:in_nether"), None),
          "end" => (json!("#minecraft:in_end"), Some("minecraft:the_end")),
+diff --git a/crates/horizon-client/src/game/native_hooks/shared.rs b/crates/horizon-client/src/game/native_hooks/shared.rs
+index f2d1f2d..59873ef 100644
+--- a/crates/horizon-client/src/game/native_hooks/shared.rs
++++ b/crates/horizon-client/src/game/native_hooks/shared.rs
+@@ -100,6 +100,8 @@ impl Game<'_> {
+         if self.screen == screen && owner.is_none() {
+             return;
+         }
++        // Opening a screen puts a held map away.
++        self.held_map = None;
+         if self.screen == Screen::Options {
+             self.ui.options.discard_draw();
+         }
 diff --git a/crates/horizon-client/src/game/network/remote/use_item.rs b/crates/horizon-client/src/game/network/remote/use_item.rs
-index 0d7b914..dfdc8f2 100644
+index 0d7b914..2b3a24f 100644
 --- a/crates/horizon-client/src/game/network/remote/use_item.rs
 +++ b/crates/horizon-client/src/game/network/remote/use_item.rs
-@@ -22,6 +22,16 @@ impl Game<'_> {
+@@ -22,6 +22,17 @@ impl Game<'_> {
              yaw: self.yaw,
              pitch: self.pitch,
          }));
@@ -320,7 +638,8 @@ index 0d7b914..dfdc8f2 100644
 +        if let Some(map_id) = held.data().and_then(|data| data.map_id).or_else(|| {
 +            self.items().get(&held.item).and_then(|info| info.map_id)
 +        }) {
-+            self.set_screen(crate::game::Screen::Map { id: map_id });
++            self.map_item = Some(held.item.to_string());
++            self.show_held_map(map_id, held.item.to_string());
 +            return true;
 +        }
          let Some(info) = self.items().get(&held.item).cloned() else {
@@ -516,10 +835,10 @@ index bac3a5d..d1deac5 100644
                      anim: def.anim,
                      sounds: def.sounds,
 diff --git a/crates/horizon-client/src/mod_content.rs b/crates/horizon-client/src/mod_content.rs
-index 81990c8..3399f92 100644
+index 81990c8..f2c129b 100644
 --- a/crates/horizon-client/src/mod_content.rs
 +++ b/crates/horizon-client/src/mod_content.rs
-@@ -808,10 +808,16 @@ struct Plan<'a> {
+@@ -808,10 +808,19 @@ struct Plan<'a> {
  /// Component types present in the vanilla item table.
  pub fn known_components(base: &Path) -> Result<BTreeSet<String>> {
      let path = base.join("items.json");
@@ -536,11 +855,14 @@ index 81990c8..3399f92 100644
 +    // but the engine reads `minecraft:map_id` from a stack's data and the
 +    // Twilight Forest maps need it to bind their picture. Accept it.
 +    known.insert("minecraft:map_id".into());
++    // NclRf private train: a content bow marks its item with `horizon:bow`
++    // so the engine's bow animation/release path accepts it.
++    known.insert("horizon:bow".into());
 +    Ok(known)
  }
  
  fn component_types(map: &J) -> BTreeSet<String> {
-@@ -1710,11 +1716,17 @@ impl<'a> Plan<'a> {
+@@ -1710,11 +1719,18 @@ impl<'a> Plan<'a> {
      /// Adds each new item's copy of its template's entry to a map by name;
      /// `components` applies the overrides (items.json).
      fn items(&self, map: &mut J, components: bool) -> Result<()> {
@@ -555,6 +877,7 @@ index 81990c8..3399f92 100644
 +            // `filled_map`, yet a content map's `minecraft:map_id` binds the
 +            // picture the server sends it.
 +            known.insert("minecraft:map_id".into());
++            known.insert("horizon:bow".into());
 +        }
          for i in &self.items {
              if !components && let Some(block) = &i.block {
@@ -574,24 +897,29 @@ index a0be852..0657f7e 100644
          fields.insert("sounds".into(), to_raw_value(&t.sounds).map_err(fail)?);
      }
 diff --git a/crates/horizon-items/src/items.rs b/crates/horizon-items/src/items.rs
-index 28a3859..7dd3845 100644
+index 28a3859..10ab59c 100644
 --- a/crates/horizon-items/src/items.rs
 +++ b/crates/horizon-items/src/items.rs
-@@ -274,6 +274,9 @@ pub struct ItemInfo {
+@@ -274,6 +274,13 @@ pub struct ItemInfo {
      pub jukebox_song: Option<String>,
      /// `crafting_remainder`: what stays in the grid when the item is used in a recipe.
      pub crafting_remainder: Option<String>,
 +    /// `map_id`: the map a filled map item shows by default (NclRf private
 +    /// train: content mods' magic maps carry it as a default component).
 +    pub map_id: Option<i32>,
++    /// `horizon:bow`: a content item that behaves as a bow (NclRf private
++    /// train: the original checks `minecraft:bow` by id, which a content item
++    /// cannot carry).
++    pub is_bow: bool,
      /// `dye`: the dye colour name (dyes, and anything else with the component).
      pub dye: Option<String>,
      /// `cushion/color`: the DyeColor name of a cushion item.
-@@ -1015,6 +1018,7 @@ impl Items {
+@@ -1015,6 +1022,8 @@ impl Items {
                          .as_str()
                          .map(str::to_owned),
                      jukebox_song: c["minecraft:jukebox_playable"].as_str().map(str::to_owned),
 +                    map_id: c["minecraft:map_id"].as_i64().map(|v| v as i32),
++                    is_bow: c.get("horizon:bow").is_some(),
                      dye: c["minecraft:dye"].as_str().map(str::to_owned),
                      cushion_color: c["minecraft:cushion/color"].as_str().map(str::to_owned),
                      block_transformer: c["minecraft:block_transformer"].as_str().map(str::to_owned),
