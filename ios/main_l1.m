@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import "NCLRSidebar.h"
+#import "NCLRTouchpad.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMotion/CoreMotion.h>
 #import <CoreImage/CoreImage.h>
@@ -771,8 +772,7 @@ static os_unfair_lock NCLRMotionLock = OS_UNFAIR_LOCK_INIT;
 static float NCLRMotionDX = 0.0f;
 static float NCLRMotionDY = 0.0f;
 static bool NCLRMotionFlushScheduled = false;
-// Mirrors of the keymap settings the motion path needs before NCLRKeymap is
-// declared in this file. NCLRKeymap keeps them in step on load and on change.
+// The motion path reads these mirrors of the launcher input preferences.
 static BOOL NCLRMouseInvertX = NO;
 static BOOL NCLRMouseInvertY = NO;
 static BOOL NCLRMouseSwapAxes = NO;
@@ -1598,6 +1598,135 @@ static void NCLRWriteModSwitch(NSString *identifier, BOOL enabled, BOOL remove) 
 
 #pragma mark - Keymap
 
+static NSString *const NCLRTouchControllerPreference = @"NCLRTouchController";
+static NSString *const NCLRHardwareInputPreference = @"NCLRHardwareInputPreferences";
+
+static NSString *NCLRKeypadPath(void) {
+    return [NCLRDocuments() stringByAppendingPathComponent:@"keymap.json"];
+}
+
+static NSDictionary *NCLRKeypadConfiguration(NSData *data) {
+    if (data.length == 0) return nil;
+    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![parsed isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *json = parsed;
+    if (json[@"version"] && json[@"layouts"]) return nil;
+    if (![json[@"layout"] isKindOfClass:NSDictionary.class] &&
+        ![json[@"bindings"] isKindOfClass:NSDictionary.class] &&
+        ![json[@"touchMode"] isKindOfClass:NSString.class] &&
+        ![json[@"buttonSize"] isKindOfClass:NSNumber.class]) return nil;
+    return json;
+}
+
+static NSDictionary *NCLRReadKeypadConfiguration(void) {
+    return NCLRKeypadConfiguration([NSData dataWithContentsOfFile:NCLRKeypadPath()]);
+}
+
+static BOOL NCLRInputFlag(NSDictionary *json, NSString *key) {
+    NSNumber *value = json[key];
+    return [value isKindOfClass:NSNumber.class] && value.boolValue;
+}
+
+static CGFloat NCLRInputSensitivity(NSDictionary *json, NSString *key, CGFloat fallback,
+                                    CGFloat minimum, CGFloat maximum) {
+    NSNumber *value = json[key];
+    if (![value isKindOfClass:NSNumber.class] || !isfinite(value.doubleValue)) return fallback;
+    return MAX(minimum, MIN(maximum, value.doubleValue));
+}
+
+static NSString *NCLRTouchpadPath(void) {
+    return [NCLRDocuments() stringByAppendingPathComponent:@"touchpad.json"];
+}
+
+static NCLRTouchpadProfile *NCLRReadTouchpadProfile(void) {
+    NCLRTouchpadProfile *profile = [[NCLRTouchpadProfile alloc] initWithDocumentsDirectory:NCLRDocuments()];
+    if (![NSFileManager.defaultManager fileExistsAtPath:NCLRTouchpadPath()]) {
+        NSDictionary *legacy = NCLRReadKeypadConfiguration();
+        if (NCLRInputFlag(legacy, @"experimentalPixelTouch")) {
+            profile.movement = [legacy[@"bedrockMovement"] isEqual:@"joystick"] ? @"joystick" : @"dpad";
+            profile.interaction = [legacy[@"bedrockInteraction"] isEqual:@"crosshair"] ? @"crosshair" : @"touch";
+        }
+    }
+    return profile;
+}
+
+static NSString *NCLRActiveTouchController(void) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *selected = [defaults stringForKey:NCLRTouchControllerPreference];
+    if ([selected isEqualToString:@"touchpad"] || [selected isEqualToString:@"keypad"]) return selected;
+
+    NSDictionary *legacy = NCLRReadKeypadConfiguration();
+    BOOL experimental = NCLRInputFlag(legacy, @"experimentalPixelTouch");
+    selected = legacy && !experimental ? @"keypad" : @"touchpad";
+    if (experimental && ![NSFileManager.defaultManager fileExistsAtPath:NCLRTouchpadPath()]) {
+        NSError *error = nil;
+        NCLRTouchpadProfile *profile = NCLRReadTouchpadProfile();
+        if (![profile saveWithError:&error]) {
+            NSLog(@"Unable to migrate touch controls: %@", error);
+            return selected;
+        }
+    }
+    [defaults setObject:selected forKey:NCLRTouchControllerPreference];
+    return selected;
+}
+
+@interface NCLRInputPreferences : NSObject
+@property (nonatomic, assign) BOOL gyroEnabled;
+@property (nonatomic, assign) CGFloat gyroSensitivity;
+@property (nonatomic, assign) BOOL gyroInvertX;
+@property (nonatomic, assign) BOOL gyroInvertY;
+@property (nonatomic, assign) BOOL mouseInvertX;
+@property (nonatomic, assign) BOOL mouseInvertY;
+@property (nonatomic, assign) BOOL mouseSwapAxes;
+@property (nonatomic, assign) CGFloat mouseSensitivity;
++ (instancetype)shared;
+- (void)save;
+@end
+
+@implementation NCLRInputPreferences
++ (instancetype)shared {
+    static NCLRInputPreferences *preferences;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        preferences = [[NCLRInputPreferences alloc] init];
+        NSDictionary *stored = [NSUserDefaults.standardUserDefaults dictionaryForKey:NCLRHardwareInputPreference];
+        NSDictionary *json = stored ?: NCLRReadKeypadConfiguration();
+        preferences.gyroEnabled = NCLRInputFlag(json, @"gyroEnabled");
+        preferences.gyroInvertX = NCLRInputFlag(json, @"gyroInvertX");
+        preferences.gyroInvertY = NCLRInputFlag(json, @"gyroInvertY");
+        preferences.gyroSensitivity = NCLRInputSensitivity(json, @"gyroSensitivity", 1.0, 0.25, 2.5);
+        preferences.mouseInvertX = NCLRInputFlag(json, @"mouseInvertX");
+        preferences.mouseInvertY = NCLRInputFlag(json, @"mouseInvertY");
+        preferences.mouseSwapAxes = NCLRInputFlag(json, @"mouseSwapAxes");
+        preferences.mouseSensitivity = NCLRInputSensitivity(json, @"mouseSensitivity", 1.5, 0.5, 5.0);
+        [preferences updateMouseMirrors];
+        if (!stored) [preferences save];
+    });
+    return preferences;
+}
+
+- (void)updateMouseMirrors {
+    NCLRMouseInvertX = self.mouseInvertX;
+    NCLRMouseInvertY = self.mouseInvertY;
+    NCLRMouseSwapAxes = self.mouseSwapAxes;
+    NCLRMouseSensitivity = self.mouseSensitivity;
+}
+
+- (void)save {
+    [self updateMouseMirrors];
+    [NSUserDefaults.standardUserDefaults setObject:@{
+        @"gyroEnabled": @(self.gyroEnabled),
+        @"gyroSensitivity": @(self.gyroSensitivity),
+        @"gyroInvertX": @(self.gyroInvertX),
+        @"gyroInvertY": @(self.gyroInvertY),
+        @"mouseInvertX": @(self.mouseInvertX),
+        @"mouseInvertY": @(self.mouseInvertY),
+        @"mouseSwapAxes": @(self.mouseSwapAxes),
+        @"mouseSensitivity": @(self.mouseSensitivity),
+    } forKey:NCLRHardwareInputPreference];
+}
+@end
+
 static NSString *const NCLRInventoryEscape = @"inventoryEscape";
 static NSString *const NCLRPauseEscape = @"pauseEscape";
 static NSString *const NCLRInventoryKeyboard = @"inventoryKeyboard";
@@ -1626,19 +1755,12 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
 @property (nonatomic, assign) CGFloat buttonSize;
 @property (nonatomic, assign) CGFloat opacity;
 @property (nonatomic, copy) NSString *touchMode;
+@property (nonatomic, assign) BOOL splitControls;
 @property (nonatomic, assign) BOOL dynamicJoystick;
 @property (nonatomic, assign) NSInteger layoutVersion;
 @property (nonatomic, assign) BOOL leftHanded;
 @property (nonatomic, assign) BOOL joystickSprint;
 @property (nonatomic, assign) CGFloat sensitivity;
-@property (nonatomic, assign) BOOL gyroEnabled;
-@property (nonatomic, assign) CGFloat gyroSensitivity;
-@property (nonatomic, assign) BOOL gyroInvertX;
-@property (nonatomic, assign) BOOL gyroInvertY;
-@property (nonatomic, assign) BOOL mouseInvertX;
-@property (nonatomic, assign) BOOL mouseInvertY;
-@property (nonatomic, assign) BOOL mouseSwapAxes;
-@property (nonatomic, assign) CGFloat mouseSensitivity;
 @property (nonatomic, assign) CGFloat joystickDeadzone;
 @property (nonatomic, assign) BOOL sprintButton;
 @property (nonatomic, assign) NSInteger buttonStyle;
@@ -1651,6 +1773,7 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
 - (void)applyPreset:(NSString *)preset;
 - (void)load;
 - (void)save;
+- (BOOL)saveWithError:(NSError **)error;
 - (NSString *)path;
 - (void)addKey:(NSString *)key label:(NSString *)label;
 - (NSString *)addMenuKey:(NSString *)key label:(NSString *)label screen:(NSInteger)screen;
@@ -1671,7 +1794,7 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
 }
 
 - (NSString *)path {
-    return [NCLRDocuments() stringByAppendingPathComponent:@"keymap.json"];
+    return NCLRKeypadPath();
 }
 
 - (void)load {
@@ -1703,25 +1826,19 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
     self.opacity = 0.55;
     self.layoutVersion = 2;
     self.deletedKeys = [NSMutableSet set];
+    self.triggerModes = [NSMutableDictionary dictionary];
     self.swipeThroughKeys = [NSMutableSet set];
     self.menuKeys = [NSMutableArray array];
     self.leftHanded = NO;
     self.joystickSprint = NO;
     self.sensitivity = 1.0;
-    self.gyroEnabled = NO;
-    self.gyroSensitivity = 1.0;
-    self.gyroInvertX = NO;
-    self.gyroInvertY = NO;
-    self.mouseInvertX = NO;
-    self.mouseInvertY = NO;
-    self.mouseSwapAxes = NO;
-    self.mouseSensitivity = 1.5;
     self.joystickDeadzone = 0.16;
     self.sprintButton = YES;
     self.buttonStyle = 0;
     self.iconLabels = NO;
     self.hiddenKeys = [NSMutableSet setWithArray:@[@"settings", @"debug", @"perspective", @"offhand", @"shield"]];
     self.touchMode = @"crosshair";
+    self.splitControls = NO;
     self.dynamicJoystick = NO;
     self.positions = [@{
         NCLRInventoryEscape : @{@"x": @0.057, @"y": @0.066, @"size": @0.092},
@@ -1748,15 +1865,7 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
         @"keyboard" : @{ @"x" : @0.66, @"y" : @0.12, @"size" : @0.065 },
         @"move" : @{ @"x" : @0.14, @"y" : @0.74, @"size" : @0.28 },
     } mutableCopy];
-    NSData *data = [NSData dataWithContentsOfFile:self.path];
-    if (data.length == 0) {
-        [self save];
-        return;
-    }
-    NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    if (![json isKindOfClass:[NSDictionary class]]) {
-        return;
-    }
+    NSDictionary *json = NCLRReadKeypadConfiguration();
     NSNumber *size = json[@"buttonSize"];
     if ([size isKindOfClass:[NSNumber class]]) {
         self.buttonSize = MAX(0.5, MIN(2.0, size.doubleValue));
@@ -1769,6 +1878,8 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
     if (mode.length > 0) {
         self.touchMode = mode;
     }
+    NSNumber *splitControls = json[@"splitControls"];
+    if ([splitControls isKindOfClass:NSNumber.class]) self.splitControls = splitControls.boolValue;
     NSNumber *dynamic = json[@"dynamicJoystick"];
     if ([dynamic isKindOfClass:[NSNumber class]]) {
         self.dynamicJoystick = dynamic.boolValue;
@@ -1777,33 +1888,9 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
     if ([left isKindOfClass:[NSNumber class]]) self.leftHanded = left.boolValue;
     NSNumber *joystickSprint = json[@"joystickSprint"];
     if ([joystickSprint isKindOfClass:[NSNumber class]]) self.joystickSprint = joystickSprint.boolValue;
-    NSNumber *gyroEnabled = json[@"gyroEnabled"];
-    if ([gyroEnabled isKindOfClass:NSNumber.class]) self.gyroEnabled = gyroEnabled.boolValue;
-    NSNumber *gyroInvertX = json[@"gyroInvertX"];
-    NSNumber *gyroInvertY = json[@"gyroInvertY"];
-    if ([gyroInvertX isKindOfClass:NSNumber.class]) self.gyroInvertX = gyroInvertX.boolValue;
-    if ([gyroInvertY isKindOfClass:NSNumber.class]) self.gyroInvertY = gyroInvertY.boolValue;
-    NSNumber *gyroSensitivity = json[@"gyroSensitivity"];
-    if ([gyroSensitivity isKindOfClass:NSNumber.class] && isfinite(gyroSensitivity.doubleValue)) {
-        self.gyroSensitivity = MAX(0.25, MIN(2.5, gyroSensitivity.doubleValue));
-    }
-    NSNumber *mouseInvertX = json[@"mouseInvertX"];
-    NSNumber *mouseInvertY = json[@"mouseInvertY"];
-    NSNumber *mouseSwapAxes = json[@"mouseSwapAxes"];
-    if ([mouseInvertX isKindOfClass:NSNumber.class]) self.mouseInvertX = mouseInvertX.boolValue;
-    if ([mouseInvertY isKindOfClass:NSNumber.class]) self.mouseInvertY = mouseInvertY.boolValue;
-    if ([mouseSwapAxes isKindOfClass:NSNumber.class]) self.mouseSwapAxes = mouseSwapAxes.boolValue;
-    NSNumber *mouseSensitivity = json[@"mouseSensitivity"];
-    if ([mouseSensitivity isKindOfClass:NSNumber.class] && isfinite(mouseSensitivity.doubleValue)) {
-        self.mouseSensitivity = MAX(0.5, MIN(5.0, mouseSensitivity.doubleValue));
-    }
-    NCLRMouseInvertX = self.mouseInvertX;
-    NCLRMouseInvertY = self.mouseInvertY;
-    NCLRMouseSwapAxes = self.mouseSwapAxes;
-    NCLRMouseSensitivity = self.mouseSensitivity;
     NSNumber *sensitivity = json[@"sensitivity"];
     if ([sensitivity isKindOfClass:[NSNumber class]]) {
-        self.sensitivity = MAX(0.3, MIN(2.5, sensitivity.doubleValue));
+        self.sensitivity = MAX(0.5, MIN(2.0, sensitivity.doubleValue));
     }
     if ([json[@"triggerModes"] isKindOfClass:NSDictionary.class]) {
         self.triggerModes = [json[@"triggerModes"] mutableCopy];
@@ -2050,23 +2137,20 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
 }
 
 - (void)save {
+    [self saveWithError:nil];
+}
+
+- (BOOL)saveWithError:(NSError **)error {
     NSDictionary *json = @{
         @"layoutVersion" : @(self.layoutVersion),
         @"buttonSize" : @(self.buttonSize),
         @"opacity" : @(self.opacity),
         @"touchMode" : self.touchMode ?: @"crosshair",
+        @"splitControls" : @(self.splitControls),
         @"dynamicJoystick" : @(self.dynamicJoystick),
         @"leftHanded" : @(self.leftHanded),
         @"joystickSprint" : @(self.joystickSprint),
         @"sensitivity" : @(self.sensitivity),
-        @"gyroEnabled" : @(self.gyroEnabled),
-        @"gyroSensitivity" : @(self.gyroSensitivity),
-        @"gyroInvertX" : @(self.gyroInvertX),
-        @"gyroInvertY" : @(self.gyroInvertY),
-        @"mouseInvertX" : @(self.mouseInvertX),
-        @"mouseInvertY" : @(self.mouseInvertY),
-        @"mouseSwapAxes" : @(self.mouseSwapAxes),
-        @"mouseSensitivity" : @(self.mouseSensitivity),
         @"joystickDeadzone" : @(self.joystickDeadzone),
         @"sprintButton" : @(self.sprintButton),
         @"buttonStyle" : @(self.buttonStyle),
@@ -2081,8 +2165,8 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
     };
     NSData *data = [NSJSONSerialization dataWithJSONObject:json
                                                    options:NSJSONWritingPrettyPrinted
-                                                     error:nil];
-    [data writeToFile:self.path atomically:YES];
+                                                     error:error];
+    return data && [data writeToFile:self.path options:NSDataWritingAtomic error:error];
 }
 @end
 
@@ -3645,14 +3729,26 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
         }
     }
 
+    NSString *touchController = NCLRActiveTouchController();
+    NSError *touchError = nil;
+    BOOL touchReady = YES;
+    if ([touchController isEqualToString:@"touchpad"]) {
+        touchReady = [NCLRReadTouchpadProfile() prepareForGameWithError:&touchError];
+    } else {
+        touchReady = [NCLRKeymap.shared saveWithError:&touchError];
+    }
+    if (!touchReady) {
+        [self showLaunchError:touchError.localizedDescription ?: @"无法保存触控布局。"];
+        return;
+    }
     [self writePerformanceOptions];
-    [NCLRKeymap.shared save];
     NSString *game = NCLRDocuments();
     NCLRCreateDirectory(game);
     // The engine reads the wasm memory limit from horizon-mods.txt when it loads mods.
     NCLRWriteWasmMemoryCap(NCLRWasmMemoryMib());
     NSString *sessionPath = [game stringByAppendingPathComponent:@".nclr-session.json"];
     setenv("HORIZON_HOME", game.UTF8String, 1);
+    setenv("HORIZON_IOS_TOUCH_CONTROLLER", touchController.UTF8String, 1);
     unsetenv("HORIZON_OFFLINE_SKIN");
     unsetenv("HORIZON_OFFLINE_CAPE");
     unsetenv("HORIZON_OFFLINE_SKIN_MODEL");
@@ -3717,12 +3813,12 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     display.preferredFrameRateRange = highRefresh ? CAFrameRateRangeMake(80, 120, 120)
                                                  : CAFrameRateRangeMake(30, 60, 60);
     [display addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    NCLRKeymap *keymap = NCLRKeymap.shared;
-    if (keymap.gyroEnabled) {
+    NCLRInputPreferences *input = NCLRInputPreferences.shared;
+    if (input.gyroEnabled) {
         [NCLRGyro.shared startWithScene:launcherWindow.windowScene
-                            sensitivity:keymap.gyroSensitivity
-                                invertX:keymap.gyroInvertX
-                                invertY:keymap.gyroInvertY];
+                            sensitivity:input.gyroSensitivity
+                                invertX:input.gyroInvertX
+                                invertY:input.gyroInvertY];
     }
     // The engine reports load failures on stderr; on a phone that goes to the
     // system log, which the person cannot read. Keep a copy beside the game
@@ -3750,6 +3846,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
             resources.lastPathComponent, displayHDR, (long)screenLimit);
     int result = horizon_ios_run(resources.UTF8String, game.UTF8String);
     NCLRLog(@"engine returned %d", result);
+    unsetenv("HORIZON_IOS_TOUCH_CONTROLLER");
     [[NCLRHardwareInput shared] stop];
     [NCLRGyro.shared stop];
     [display invalidate];
@@ -4716,15 +4813,6 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 @property (nonatomic, strong) UIStackView *editorWorkspace;
 @property (nonatomic, strong) UIView *editorInspector;
 @property (nonatomic, strong) NSLayoutConstraint *inspectorWidth;
-@property (nonatomic, strong) UISlider *gyroSlider;
-@property (nonatomic, strong) UISwitch *gyroInvertXSwitch;
-@property (nonatomic, strong) UISwitch *gyroInvertYSwitch;
-@property (nonatomic, strong) UISwitch *mouseInvertXSwitch;
-@property (nonatomic, strong) UISwitch *mouseInvertYSwitch;
-@property (nonatomic, strong) UISwitch *mouseSwapAxesSwitch;
-@property (nonatomic, strong) UISlider *mouseSensitivitySlider;
-@property (nonatomic, strong) UILabel *mouseSensitivityValue;
-@property (nonatomic, strong) UILabel *gyroValue;
 @property (nonatomic, strong) UILabel *canvasStatus;
 @property (nonatomic, assign) BOOL canvasFullscreen;
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *undoStack;
@@ -4746,6 +4834,15 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 @end
 
 @interface NCLRSettingsController : NCLRPageController
+@property (nonatomic, strong) UISlider *gyroSlider;
+@property (nonatomic, strong) UISwitch *gyroInvertXSwitch;
+@property (nonatomic, strong) UISwitch *gyroInvertYSwitch;
+@property (nonatomic, strong) UISwitch *mouseInvertXSwitch;
+@property (nonatomic, strong) UISwitch *mouseInvertYSwitch;
+@property (nonatomic, strong) UISwitch *mouseSwapAxesSwitch;
+@property (nonatomic, strong) UISlider *mouseSensitivitySlider;
+@property (nonatomic, strong) UILabel *mouseSensitivityValue;
+@property (nonatomic, strong) UILabel *gyroValue;
 @property (nonatomic, strong) UILabel *downloadConcurrencyValue;
 @property (nonatomic, strong) UILabel *wasmMemoryValue;
 @end
@@ -4754,7 +4851,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 - (void)viewDidLoad {
     [super viewDidLoad];
     [self setupPage];
-    [self.stack addArrangedSubview:[self headerWithTitle:@"设置" subtitle:@"外观、下载、内存与关于"
+    [self.stack addArrangedSubview:[self headerWithTitle:@"设置" subtitle:@"外观、输入、下载、内存与关于"
                                              actionTitle:nil action:nil]];
 
     UIView *theme = [self card];
@@ -4897,9 +4994,12 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     ]];
     [self.stack addArrangedSubview:motion];
 
+    [self.stack addArrangedSubview:[self gyroCard]];
+    [self.stack addArrangedSubview:[self mouseCard]];
+
     UIView *about = [self card];
     UILabel *aboutTitle = [self eyebrow:@"关于"];
-    NSString *bundleVersion = [NSBundle mainBundle].infoDictionary[@"NCLRVersionName"] ?: @"V1.0.0";
+    NSString *bundleVersion = [NSBundle mainBundle].infoDictionary[@"NCLRVersionName"] ?: @"V1.1.0";
     UILabel *aboutText = [self label:[NSString stringWithFormat:@"NCLR Launcher · %@\n作者 ZRXMAXLNX、可心\nMinecraft 是 Mojang / Microsoft 的产品；本项目不是官方产品。", bundleVersion]
                                   size:11.0 weight:UIFontWeightRegular
                                  color:NCLRColor(0.65, 0.65, 0.65, 1.0)];
@@ -4916,14 +5016,210 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     ]];
     [self.stack addArrangedSubview:about];
 
-    UIButton *keymap = [self button:@"触控界面" action:@selector(openKeymap) primary:NO];
-    [self.stack addArrangedSubview:keymap];
-
     UIButton *clear = [self button:@"清除本地启动器数据" action:@selector(clearData) primary:NO];
     clear.backgroundColor = [UIColor colorWithRed:0.75 green:0.12 blue:0.12 alpha:0.10];
     [clear setTitleColor:[UIColor colorWithRed:0.75 green:0.12 blue:0.12 alpha:1.0]
                 forState:UIControlStateNormal];
     [self.stack addArrangedSubview:clear];
+}
+
+- (UIView *)gyroCard {
+    UIView *card = [self card];
+    UILabel *title = [self label:@"陀螺仪视角" size:15 weight:UIFontWeightSemibold
+                            color:NCLRColor(0.94, 0.94, 0.94, 1)];
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"gyroscope"]];
+    icon.tintColor = NCLRAccent();
+    icon.contentMode = UIViewContentModeScaleAspectFit;
+    UISwitch *enabled = [[UISwitch alloc] init];
+    enabled.onTintColor = NCLRAccent();
+    enabled.on = NCLRInputPreferences.shared.gyroEnabled;
+    enabled.accessibilityLabel = @"启用陀螺仪视角";
+    [enabled addTarget:self action:@selector(gyroToggled:) forControlEvents:UIControlEventValueChanged];
+    UIView *spacer = [UIView new];
+    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[icon, title, spacer, enabled]];
+    header.alignment = UIStackViewAlignmentCenter;
+    header.spacing = 10;
+    self.gyroSlider = [[UISlider alloc] init];
+    self.gyroSlider.minimumValue = 0.25;
+    self.gyroSlider.maximumValue = 2.5;
+    self.gyroSlider.value = NCLRInputPreferences.shared.gyroSensitivity;
+    self.gyroSlider.enabled = enabled.on;
+    self.gyroSlider.minimumTrackTintColor = NCLRAccent();
+    self.gyroSlider.accessibilityLabel = @"陀螺仪灵敏度";
+    [self.gyroSlider addTarget:self action:@selector(gyroSensitivityChanged:) forControlEvents:UIControlEventValueChanged];
+    UILabel *caption = [self label:@"灵敏度" size:12 weight:UIFontWeightMedium color:NCLRColor(0.76,0.76,0.76,1)];
+    self.gyroValue = [self label:[NSString stringWithFormat:@"%.2f×", self.gyroSlider.value]
+                           size:12 weight:UIFontWeightSemibold color:NCLRAccent()];
+    self.gyroValue.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[caption, self.gyroSlider, self.gyroValue]];
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 10;
+    self.gyroInvertXSwitch = [self gyroAxisSwitch:NCLRInputPreferences.shared.gyroInvertX
+                                          label:@"反转 X 轴（左右）" enabled:enabled.on];
+    self.gyroInvertYSwitch = [self gyroAxisSwitch:NCLRInputPreferences.shared.gyroInvertY
+                                          label:@"反转 Y 轴（上下）" enabled:enabled.on];
+    UIStackView *invertXRow = [self gyroAxisRow:self.gyroInvertXSwitch];
+    UIStackView *invertYRow = [self gyroAxisRow:self.gyroInvertYSwitch];
+    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[header, row, invertXRow, invertYRow]];
+    content.axis = UILayoutConstraintAxisVertical;
+    content.spacing = 5;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[
+        [icon.widthAnchor constraintEqualToConstant:22],
+        [icon.heightAnchor constraintEqualToConstant:22],
+        [self.gyroValue.widthAnchor constraintEqualToConstant:42],
+        [content.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14],
+        [content.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
+        [content.topAnchor constraintEqualToAnchor:card.topAnchor constant:10],
+        [content.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10],
+    ]];
+    CMMotionManager *motion = [CMMotionManager new];
+    if (!motion.gyroAvailable) {
+        enabled.enabled = NO;
+        self.gyroSlider.enabled = NO;
+        self.gyroInvertXSwitch.enabled = NO;
+        self.gyroInvertYSwitch.enabled = NO;
+        title.text = @"此设备不支持陀螺仪";
+    }
+    return card;
+}
+
+- (UISwitch *)gyroAxisSwitch:(BOOL)on label:(NSString *)label enabled:(BOOL)enabled {
+    UISwitch *toggle = [[UISwitch alloc] init];
+    toggle.on = on;
+    toggle.enabled = enabled;
+    toggle.onTintColor = NCLRAccent();
+    toggle.accessibilityLabel = label;
+    [toggle addTarget:self action:@selector(gyroAxesChanged) forControlEvents:UIControlEventValueChanged];
+    return toggle;
+}
+
+- (UIStackView *)gyroAxisRow:(UISwitch *)toggle {
+    UILabel *label = [self label:toggle.accessibilityLabel size:12 weight:UIFontWeightMedium
+                            color:NCLRColor(0.76, 0.76, 0.76, 1)];
+    label.isAccessibilityElement = NO;
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[label, [UIView new], toggle]];
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 10;
+    return row;
+}
+
+- (void)gyroAxesChanged {
+    NCLRInputPreferences *input = NCLRInputPreferences.shared;
+    input.gyroInvertX = self.gyroInvertXSwitch.on;
+    input.gyroInvertY = self.gyroInvertYSwitch.on;
+    [input save];
+}
+
+- (UIView *)mouseCard {
+    UIView *card = [self card];
+    UILabel *title = [self label:@"外接鼠标" size:15 weight:UIFontWeightSemibold
+                            color:NCLRColor(0.94, 0.94, 0.94, 1)];
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"computermouse"]];
+    icon.tintColor = NCLRAccent();
+    icon.contentMode = UIViewContentModeScaleAspectFit;
+    UIView *spacer = [UIView new];
+    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[icon, title, spacer]];
+    header.alignment = UIStackViewAlignmentCenter;
+    header.spacing = 10;
+    UILabel *hint = [self label:@"键鼠接入时触控键自动隐藏。视角方向不合适时在这里校正，设置会保存。"
+                            size:11 weight:UIFontWeightRegular
+                           color:NCLRColor(0.66, 0.66, 0.66, 1)];
+    hint.numberOfLines = 0;
+    self.mouseSensitivitySlider = [[UISlider alloc] init];
+    self.mouseSensitivitySlider.minimumValue = 0.5;
+    self.mouseSensitivitySlider.maximumValue = 5.0;
+    self.mouseSensitivitySlider.value = NCLRInputPreferences.shared.mouseSensitivity;
+    self.mouseSensitivitySlider.minimumTrackTintColor = NCLRAccent();
+    self.mouseSensitivitySlider.accessibilityLabel = @"鼠标灵敏度";
+    [self.mouseSensitivitySlider addTarget:self
+                                    action:@selector(mouseSensitivityChanged:)
+                          forControlEvents:UIControlEventValueChanged];
+    UILabel *sensCaption = [self label:@"灵敏度" size:12 weight:UIFontWeightMedium
+                                color:NCLRColor(0.76, 0.76, 0.76, 1)];
+    self.mouseSensitivityValue = [self label:[NSString stringWithFormat:@"%.2f×", self.mouseSensitivitySlider.value]
+                                        size:12 weight:UIFontWeightSemibold color:NCLRAccent()];
+    self.mouseSensitivityValue.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
+    UIStackView *sensRow = [[UIStackView alloc] initWithArrangedSubviews:
+        @[sensCaption, self.mouseSensitivitySlider, self.mouseSensitivityValue]];
+    sensRow.alignment = UIStackViewAlignmentCenter;
+    sensRow.spacing = 10;
+    self.mouseInvertXSwitch = [self mouseAxisSwitch:NCLRInputPreferences.shared.mouseInvertX
+                                             label:@"反转 X 轴（左右）"];
+    self.mouseInvertYSwitch = [self mouseAxisSwitch:NCLRInputPreferences.shared.mouseInvertY
+                                             label:@"反转 Y 轴（上下）"];
+    self.mouseSwapAxesSwitch = [self mouseAxisSwitch:NCLRInputPreferences.shared.mouseSwapAxes
+                                              label:@"交换 X / Y 轴"];
+    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[
+        header,
+        hint,
+        sensRow,
+        [self mouseAxisRow:self.mouseInvertXSwitch],
+        [self mouseAxisRow:self.mouseInvertYSwitch],
+        [self mouseAxisRow:self.mouseSwapAxesSwitch],
+    ]];
+    content.axis = UILayoutConstraintAxisVertical;
+    content.spacing = 5;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[
+        [icon.widthAnchor constraintEqualToConstant:22],
+        [icon.heightAnchor constraintEqualToConstant:22],
+        [self.mouseSensitivityValue.widthAnchor constraintEqualToConstant:46],
+        [content.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14],
+        [content.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
+        [content.topAnchor constraintEqualToAnchor:card.topAnchor constant:10],
+        [content.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10],
+    ]];
+    return card;
+}
+
+- (UISwitch *)mouseAxisSwitch:(BOOL)on label:(NSString *)label {
+    UISwitch *toggle = [[UISwitch alloc] init];
+    toggle.on = on;
+    toggle.onTintColor = NCLRAccent();
+    toggle.accessibilityLabel = label;
+    [toggle addTarget:self action:@selector(mouseAxesChanged) forControlEvents:UIControlEventValueChanged];
+    return toggle;
+}
+
+- (UIStackView *)mouseAxisRow:(UISwitch *)toggle {
+    UILabel *label = [self label:toggle.accessibilityLabel size:12 weight:UIFontWeightMedium
+                            color:NCLRColor(0.76, 0.76, 0.76, 1)];
+    label.isAccessibilityElement = NO;
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[label, [UIView new], toggle]];
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 10;
+    return row;
+}
+
+- (void)mouseAxesChanged {
+    NCLRInputPreferences *input = NCLRInputPreferences.shared;
+    input.mouseInvertX = self.mouseInvertXSwitch.on;
+    input.mouseInvertY = self.mouseInvertYSwitch.on;
+    input.mouseSwapAxes = self.mouseSwapAxesSwitch.on;
+    [input save];
+}
+
+- (void)mouseSensitivityChanged:(UISlider *)sender {
+    self.mouseSensitivityValue.text = [NSString stringWithFormat:@"%.2f×", sender.value];
+    NCLRInputPreferences.shared.mouseSensitivity = sender.value;
+    [NCLRInputPreferences.shared save];
+}
+
+- (void)gyroToggled:(UISwitch *)sender {
+    NCLRInputPreferences.shared.gyroEnabled = sender.on;
+    self.gyroSlider.enabled = sender.on;
+    self.gyroInvertXSwitch.enabled = sender.on;
+    self.gyroInvertYSwitch.enabled = sender.on;
+    [NCLRInputPreferences.shared save];
+}
+
+- (void)gyroSensitivityChanged:(UISlider *)sender {
+    self.gyroValue.text = [NSString stringWithFormat:@"%.2f×", sender.value];
+    NCLRInputPreferences.shared.gyroSensitivity = sender.value;
+    [NCLRInputPreferences.shared save];
 }
 
 - (void)pageBlurChanged:(UISwitch *)sender {
@@ -4964,12 +5260,6 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
         [root setValue:@(page) forKey:@"initialPage"];
         window.rootViewController = root;
     }
-}
-
-- (void)openKeymap {
-    NCLRKeymapController *controller = [[NCLRKeymapController alloc] init];
-    controller.modalPresentationStyle = UIModalPresentationFullScreen;
-    [self presentViewController:controller animated:YES completion:nil];
 }
 
 - (void)clearData {
@@ -5101,8 +5391,11 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [self.opacityValue.widthAnchor constraintEqualToConstant:48.0].active = YES;
 
     self.modeControl = [[UISegmentedControl alloc] initWithItems:
-        @[@"摇杆 + 准星", @"摇杆 + 点按", @"方向键"]];
+        @[@"摇杆·准心", @"摇杆·触控", @"十字键·触控", @"十字键·准心"]];
     NSInteger modeIndex = [@[@"crosshair", @"tap", @"dpad"] indexOfObject:NCLRKeymap.shared.touchMode];
+    if (modeIndex == 2 && NCLRKeymap.shared.splitControls) {
+        modeIndex = 3;
+    }
     self.modeControl.selectedSegmentIndex = modeIndex == NSNotFound ? 0 : modeIndex;
     [self.modeControl addTarget:self action:@selector(modeChanged:)
                forControlEvents:UIControlEventValueChanged];
@@ -5145,8 +5438,8 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     UILabel *sensitivityLabel = [self label:@"视角灵敏度" size:12.0 weight:UIFontWeightSemibold
                                       color:NCLRColor(0.94, 0.94, 0.94, 1.0)];
     self.sensitivitySlider = [[UISlider alloc] init];
-    self.sensitivitySlider.minimumValue = 0.4f;
-    self.sensitivitySlider.maximumValue = 2.5f;
+    self.sensitivitySlider.minimumValue = 0.5f;
+    self.sensitivitySlider.maximumValue = 2.0f;
     self.sensitivitySlider.value = NCLRKeymap.shared.sensitivity;
     self.sensitivitySlider.minimumTrackTintColor = NCLRColor(0.95, 0.95, 0.95, 1.0);
     [self.sensitivitySlider addTarget:self action:@selector(sensitivityChanged:)
@@ -5454,8 +5747,6 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     UIButton *keyboardLayout = [self button:@"编辑系统键盘按钮位置"
                                      action:@selector(editKeyboardOverlay) primary:NO];
     [self.stack addArrangedSubview:keyboardLayout];
-    [self.stack addArrangedSubview:[self gyroCard]];
-    [self.stack addArrangedSubview:[self mouseCard]];
     [self.stack addArrangedSubview:menu];
 
     UIButton *save = [self button:@"保存" action:@selector(saveKeymap) primary:YES];
@@ -5520,210 +5811,6 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [self.preview bringSubviewToFront:self.selection];
     [self.preview bringSubviewToFront:self.resizeHandle];
     [self.preview setNeedsLayout];
-}
-
-- (UIView *)gyroCard {
-    UIView *card = [self card];
-    UILabel *title = [self label:@"陀螺仪视角" size:15 weight:UIFontWeightSemibold
-                            color:NCLRColor(0.94, 0.94, 0.94, 1)];
-    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"gyroscope"]];
-    icon.tintColor = NCLRAccent();
-    icon.contentMode = UIViewContentModeScaleAspectFit;
-    UISwitch *enabled = [[UISwitch alloc] init];
-    enabled.onTintColor = NCLRAccent();
-    enabled.on = NCLRKeymap.shared.gyroEnabled;
-    enabled.accessibilityLabel = @"启用陀螺仪视角";
-    [enabled addTarget:self action:@selector(gyroToggled:) forControlEvents:UIControlEventValueChanged];
-    UIView *spacer = [UIView new];
-    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[icon, title, spacer, enabled]];
-    header.alignment = UIStackViewAlignmentCenter;
-    header.spacing = 10;
-    self.gyroSlider = [[UISlider alloc] init];
-    self.gyroSlider.minimumValue = 0.25;
-    self.gyroSlider.maximumValue = 2.5;
-    self.gyroSlider.value = NCLRKeymap.shared.gyroSensitivity;
-    self.gyroSlider.enabled = enabled.on;
-    self.gyroSlider.minimumTrackTintColor = NCLRAccent();
-    self.gyroSlider.accessibilityLabel = @"陀螺仪灵敏度";
-    [self.gyroSlider addTarget:self action:@selector(gyroSensitivityChanged:) forControlEvents:UIControlEventValueChanged];
-    UILabel *caption = [self label:@"灵敏度" size:12 weight:UIFontWeightMedium color:NCLRColor(0.76,0.76,0.76,1)];
-    self.gyroValue = [self label:[NSString stringWithFormat:@"%.2f×", self.gyroSlider.value]
-                           size:12 weight:UIFontWeightSemibold color:NCLRAccent()];
-    self.gyroValue.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[caption, self.gyroSlider, self.gyroValue]];
-    row.alignment = UIStackViewAlignmentCenter;
-    row.spacing = 10;
-    self.gyroInvertXSwitch = [self gyroAxisSwitch:NCLRKeymap.shared.gyroInvertX
-                                          label:@"反转 X 轴（左右）" enabled:enabled.on];
-    self.gyroInvertYSwitch = [self gyroAxisSwitch:NCLRKeymap.shared.gyroInvertY
-                                          label:@"反转 Y 轴（上下）" enabled:enabled.on];
-    UIStackView *invertXRow = [self gyroAxisRow:self.gyroInvertXSwitch];
-    UIStackView *invertYRow = [self gyroAxisRow:self.gyroInvertYSwitch];
-    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[header, row, invertXRow, invertYRow]];
-    content.axis = UILayoutConstraintAxisVertical;
-    content.spacing = 5;
-    content.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:content];
-    [NSLayoutConstraint activateConstraints:@[
-        [icon.widthAnchor constraintEqualToConstant:22],
-        [icon.heightAnchor constraintEqualToConstant:22],
-        [self.gyroValue.widthAnchor constraintEqualToConstant:42],
-        [content.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14],
-        [content.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
-        [content.topAnchor constraintEqualToAnchor:card.topAnchor constant:10],
-        [content.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10],
-    ]];
-    CMMotionManager *motion = [CMMotionManager new];
-    if (!motion.gyroAvailable) {
-        enabled.enabled = NO;
-        self.gyroSlider.enabled = NO;
-        self.gyroInvertXSwitch.enabled = NO;
-        self.gyroInvertYSwitch.enabled = NO;
-        title.text = @"此设备不支持陀螺仪";
-    }
-    return card;
-}
-
-- (UISwitch *)gyroAxisSwitch:(BOOL)on label:(NSString *)label enabled:(BOOL)enabled {
-    UISwitch *toggle = [[UISwitch alloc] init];
-    toggle.on = on;
-    toggle.enabled = enabled;
-    toggle.onTintColor = NCLRAccent();
-    toggle.accessibilityLabel = label;
-    [toggle addTarget:self action:@selector(gyroAxesChanged) forControlEvents:UIControlEventValueChanged];
-    return toggle;
-}
-
-- (UIStackView *)gyroAxisRow:(UISwitch *)toggle {
-    UILabel *label = [self label:toggle.accessibilityLabel size:12 weight:UIFontWeightMedium
-                            color:NCLRColor(0.76, 0.76, 0.76, 1)];
-    label.isAccessibilityElement = NO;
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[label, [UIView new], toggle]];
-    row.alignment = UIStackViewAlignmentCenter;
-    row.spacing = 10;
-    return row;
-}
-
-- (void)gyroAxesChanged {
-    NCLRKeymap *keymap = NCLRKeymap.shared;
-    keymap.gyroInvertX = self.gyroInvertXSwitch.on;
-    keymap.gyroInvertY = self.gyroInvertYSwitch.on;
-    [keymap save];
-}
-
-- (UIView *)mouseCard {
-    UIView *card = [self card];
-    UILabel *title = [self label:@"外接鼠标" size:15 weight:UIFontWeightSemibold
-                            color:NCLRColor(0.94, 0.94, 0.94, 1)];
-    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"computermouse"]];
-    icon.tintColor = NCLRAccent();
-    icon.contentMode = UIViewContentModeScaleAspectFit;
-    UIView *spacer = [UIView new];
-    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[icon, title, spacer]];
-    header.alignment = UIStackViewAlignmentCenter;
-    header.spacing = 10;
-    UILabel *hint = [self label:@"键鼠接入时触控键自动隐藏。视角方向不合适时在这里校正，设置会保存。"
-                            size:11 weight:UIFontWeightRegular
-                           color:NCLRColor(0.66, 0.66, 0.66, 1)];
-    hint.numberOfLines = 0;
-    self.mouseSensitivitySlider = [[UISlider alloc] init];
-    self.mouseSensitivitySlider.minimumValue = 0.5;
-    self.mouseSensitivitySlider.maximumValue = 5.0;
-    self.mouseSensitivitySlider.value = NCLRKeymap.shared.mouseSensitivity;
-    self.mouseSensitivitySlider.minimumTrackTintColor = NCLRAccent();
-    self.mouseSensitivitySlider.accessibilityLabel = @"鼠标灵敏度";
-    [self.mouseSensitivitySlider addTarget:self
-                                    action:@selector(mouseSensitivityChanged:)
-                          forControlEvents:UIControlEventValueChanged];
-    UILabel *sensCaption = [self label:@"灵敏度" size:12 weight:UIFontWeightMedium
-                                color:NCLRColor(0.76, 0.76, 0.76, 1)];
-    self.mouseSensitivityValue = [self label:[NSString stringWithFormat:@"%.2f×", self.mouseSensitivitySlider.value]
-                                        size:12 weight:UIFontWeightSemibold color:NCLRAccent()];
-    self.mouseSensitivityValue.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
-    UIStackView *sensRow = [[UIStackView alloc] initWithArrangedSubviews:
-        @[sensCaption, self.mouseSensitivitySlider, self.mouseSensitivityValue]];
-    sensRow.alignment = UIStackViewAlignmentCenter;
-    sensRow.spacing = 10;
-    self.mouseInvertXSwitch = [self mouseAxisSwitch:NCLRKeymap.shared.mouseInvertX
-                                             label:@"反转 X 轴（左右）"];
-    self.mouseInvertYSwitch = [self mouseAxisSwitch:NCLRKeymap.shared.mouseInvertY
-                                             label:@"反转 Y 轴（上下）"];
-    self.mouseSwapAxesSwitch = [self mouseAxisSwitch:NCLRKeymap.shared.mouseSwapAxes
-                                              label:@"交换 X / Y 轴"];
-    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[
-        header,
-        hint,
-        sensRow,
-        [self mouseAxisRow:self.mouseInvertXSwitch],
-        [self mouseAxisRow:self.mouseInvertYSwitch],
-        [self mouseAxisRow:self.mouseSwapAxesSwitch],
-    ]];
-    content.axis = UILayoutConstraintAxisVertical;
-    content.spacing = 5;
-    content.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:content];
-    [NSLayoutConstraint activateConstraints:@[
-        [icon.widthAnchor constraintEqualToConstant:22],
-        [icon.heightAnchor constraintEqualToConstant:22],
-        [self.mouseSensitivityValue.widthAnchor constraintEqualToConstant:46],
-        [content.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14],
-        [content.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
-        [content.topAnchor constraintEqualToAnchor:card.topAnchor constant:10],
-        [content.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10],
-    ]];
-    return card;
-}
-
-- (UISwitch *)mouseAxisSwitch:(BOOL)on label:(NSString *)label {
-    UISwitch *toggle = [[UISwitch alloc] init];
-    toggle.on = on;
-    toggle.onTintColor = NCLRAccent();
-    toggle.accessibilityLabel = label;
-    [toggle addTarget:self action:@selector(mouseAxesChanged) forControlEvents:UIControlEventValueChanged];
-    return toggle;
-}
-
-- (UIStackView *)mouseAxisRow:(UISwitch *)toggle {
-    UILabel *label = [self label:toggle.accessibilityLabel size:12 weight:UIFontWeightMedium
-                            color:NCLRColor(0.76, 0.76, 0.76, 1)];
-    label.isAccessibilityElement = NO;
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[label, [UIView new], toggle]];
-    row.alignment = UIStackViewAlignmentCenter;
-    row.spacing = 10;
-    return row;
-}
-
-- (void)mouseAxesChanged {
-    NCLRKeymap *keymap = NCLRKeymap.shared;
-    keymap.mouseInvertX = self.mouseInvertXSwitch.on;
-    keymap.mouseInvertY = self.mouseInvertYSwitch.on;
-    keymap.mouseSwapAxes = self.mouseSwapAxesSwitch.on;
-    NCLRMouseInvertX = keymap.mouseInvertX;
-    NCLRMouseInvertY = keymap.mouseInvertY;
-    NCLRMouseSwapAxes = keymap.mouseSwapAxes;
-    NCLRMouseSensitivity = keymap.mouseSensitivity;
-    [keymap save];
-}
-
-- (void)mouseSensitivityChanged:(UISlider *)sender {
-    self.mouseSensitivityValue.text = [NSString stringWithFormat:@"%.2f×", sender.value];
-    NCLRKeymap.shared.mouseSensitivity = sender.value;
-    NCLRMouseSensitivity = sender.value;
-    [NCLRKeymap.shared save];
-}
-
-- (void)gyroToggled:(UISwitch *)sender {
-    NCLRKeymap.shared.gyroEnabled = sender.on;
-    self.gyroSlider.enabled = sender.on;
-    self.gyroInvertXSwitch.enabled = sender.on;
-    self.gyroInvertYSwitch.enabled = sender.on;
-    [NCLRKeymap.shared save];
-}
-
-- (void)gyroSensitivityChanged:(UISlider *)sender {
-    self.gyroValue.text = [NSString stringWithFormat:@"%.2f×", sender.value];
-    NCLRKeymap.shared.gyroSensitivity = sender.value;
-    [NCLRKeymap.shared save];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -6284,18 +6371,16 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     NSURL *url = urls.firstObject;
     if (url == nil) return;
     BOOL scoped = [url startAccessingSecurityScopedResource];
-    NSString *path = NCLRKeymap.shared.path;
-    [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
     NSError *error = nil;
-    BOOL ok = [[NSFileManager defaultManager] copyItemAtURL:url
-                                                     toURL:[NSURL fileURLWithPath:path]
-                                                     error:&error];
+    NSData *data = [NSData dataWithContentsOfURL:url options:0 error:&error];
     if (scoped) [url stopAccessingSecurityScopedResource];
+    BOOL valid = NCLRKeypadConfiguration(data) != nil;
+    BOOL ok = valid && [data writeToFile:NCLRKeymap.shared.path options:NSDataWritingAtomic error:&error];
     if (ok) {
         [NCLRKeymap.shared load];
     }
     NSString *message = ok ? @"已导入，退出触控编辑再进入即可看到新布局。"
-                           : (error.localizedDescription ?: @"无法导入");
+                           : (error.localizedDescription ?: @"请选择 keypad 布局 JSON。");
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:ok ? @"导入成功" : @"导入失败"
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
@@ -6437,7 +6522,9 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 - (void)saveKeymap {
     NCLRKeymap.shared.buttonSize = self.sizeSlider.value;
     NCLRKeymap.shared.opacity = self.opacitySlider.value;
-    NCLRKeymap.shared.touchMode = @[@"crosshair", @"tap", @"dpad"][MAX(0, self.modeControl.selectedSegmentIndex)];
+    NSInteger mode = MAX(0, MIN(3, self.modeControl.selectedSegmentIndex));
+    NCLRKeymap.shared.touchMode = @[@"crosshair", @"tap", @"dpad", @"dpad"][mode];
+    NCLRKeymap.shared.splitControls = mode == 3;
     NCLRKeymap.shared.dynamicJoystick = self.dynamicSwitch.on;
     NCLRKeymap.shared.leftHanded = self.leftHandedSwitch.on;
     NCLRKeymap.shared.joystickSprint = self.joystickSprintSwitch.on;
@@ -6457,6 +6544,550 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 
 - (void)exitKeymap {
     [self dismissViewControllerAnimated:YES completion:nil];
+}
+@end
+
+@interface NCLRKeypadPreview : UIView
+@end
+
+@implementation NCLRKeypadPreview
+- (void)drawRect:(CGRect)rect {
+    NCLRKeymap *layout = NCLRKeymap.shared;
+    CGSize viewport = self.bounds.size;
+    if (viewport.width <= 0 || viewport.height <= 0) return;
+    BOOL dpad = [layout.touchMode isEqualToString:@"dpad"];
+    BOOL crosshair = [layout.touchMode isEqualToString:@"crosshair"] || layout.splitControls;
+    NSSet *movement = [NSSet setWithArray:@[@"forward", @"back", @"left", @"right"]];
+    NSArray<NSString *> *keys = [layout.bindings.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    for (NSString *key in keys) {
+        if ([movement containsObject:key] || NCLRIsMenuKey(key) ||
+            [layout isHidden:key] || [layout.deletedKeys containsObject:key]) continue;
+        if (!crosshair && ([key isEqualToString:@"attack"] || [key isEqualToString:@"use"])) continue;
+        if ([key isEqualToString:@"sprint"] &&
+            (dpad || !layout.sprintButton || layout.joystickSprint)) continue;
+
+        NSDictionary *position = layout.positions[key];
+        if (!position) continue;
+        CGFloat unit = viewport.height * layout.buttonSize;
+        CGFloat width = MIN(viewport.width, NCLRKeyWidthForPosition(position, key) * unit);
+        CGFloat height = MIN(viewport.height, [position[@"size"] doubleValue] * unit);
+        CGFloat x = [position[@"x"] doubleValue];
+        if (layout.leftHanded) x = 1.0 - x;
+        CGFloat left = MAX(0, MIN(viewport.width - width, x * viewport.width - width / 2));
+        CGFloat top = MAX(0, MIN(viewport.height - height,
+            [position[@"y"] doubleValue] * viewport.height - height / 2));
+        CGRect button = CGRectMake(left, top, width, height);
+        BOOL move = [key isEqualToString:@"move"];
+        CGFloat radius = move && !dpad ? MIN(width, height) / 2 : MIN(6.0, height / 4);
+        [[NCLRAccent() colorWithAlphaComponent:layout.opacity] setFill];
+        [[UIBezierPath bezierPathWithRoundedRect:button cornerRadius:radius] fill];
+        if (move) {
+            UIImage *icon = [UIImage systemImageNamed:dpad ? @"dpad" : @"circle.circle"];
+            UIImage *symbol = [icon imageWithTintColor:UIColor.whiteColor
+                                        renderingMode:UIImageRenderingModeAlwaysOriginal];
+            CGFloat size = MIN(width, height) * 0.55;
+            [symbol drawInRect:CGRectMake(CGRectGetMidX(button) - size / 2,
+                CGRectGetMidY(button) - size / 2, size, size)];
+        } else if (width >= 8 && height >= 8) {
+            NSString *binding = layout.bindings[key];
+            NSString *title = [@{@"MouseLeft": @"左键", @"MouseRight": @"右键",
+                @"MouseMiddle": @"中键", @"Space": @"空格"} objectForKey:binding] ?: binding;
+            NSMutableParagraphStyle *paragraph = [[NSMutableParagraphStyle alloc] init];
+            paragraph.alignment = NSTextAlignmentCenter;
+            paragraph.lineBreakMode = NSLineBreakByTruncatingTail;
+            UIFont *font = [UIFont systemFontOfSize:MIN(12.0, height * 0.62) weight:UIFontWeightSemibold];
+            [title drawInRect:CGRectMake(left + 1, CGRectGetMidY(button) - font.lineHeight / 2,
+                width - 2, font.lineHeight) withAttributes:@{
+                    NSFontAttributeName: font, NSForegroundColorAttributeName: UIColor.whiteColor,
+                    NSParagraphStyleAttributeName: paragraph
+                }];
+        }
+    }
+}
+@end
+
+@interface NCLRTouchPageController : NCLRPageController
+@property (nonatomic, copy) NSString *controllerName;
+@property (nonatomic, strong) NCLRTouchpadProfile *touchpad;
+@property (nonatomic, strong) UISegmentedControl *controllerControl;
+@property (nonatomic, strong) UISegmentedControl *movementControl;
+@property (nonatomic, strong) UISegmentedControl *interactionControl;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, UISlider *> *touchpadOpacitySliders;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, UILabel *> *touchpadOpacityValues;
+@property (nonatomic, strong) UISlider *touchSensitivitySlider;
+@property (nonatomic, strong) UILabel *touchSensitivityValue;
+@property (nonatomic, assign) CGFloat savedTouchSensitivity;
+@property (nonatomic, strong) UIStackView *sensitivityOptions;
+/// The opacity each scene had when it was last shown, so a failed save rolls
+/// that scene back without touching the others.
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *savedSceneOpacities;
+@property (nonatomic, strong) UIStackView *controllerOptions;
+@property (nonatomic, strong) UIStackView *modeOptions;
+@property (nonatomic, strong) UIStackView *touchWorkspace;
+@property (nonatomic, strong) NSLayoutConstraint *controllerCardWidth;
+@property (nonatomic, strong) UISegmentedControl *previewSceneControl;
+@property (nonatomic, strong) UIView *previewSlot;
+@property (nonatomic, strong) NSLayoutConstraint *previewHeightLimit;
+@property (nonatomic, strong) UIView *layoutPreview;
+@property (nonatomic, strong) UIStackView *touchpadOpacityOptions;
+@end
+
+@implementation NCLRTouchPageController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    [self setupPage];
+    UILabel *title = [self label:@"触控" size:28.0 weight:UIFontWeightBold
+                           color:NCLRColor(1.0, 1.0, 1.0, 1.0)];
+    title.accessibilityTraits |= UIAccessibilityTraitHeader;
+    [self.stack addArrangedSubview:title];
+
+    self.controllerControl = [self selectorWithItems:@[@"touchpad（推荐）", @"keypad"]
+                                               label:@"触控控制器" action:@selector(controllerChanged:)];
+    self.controllerControl.apportionsSegmentWidthsByContent = YES;
+    self.movementControl = [self selectorWithItems:@[@"摇杆", @"十字键"]
+                                             label:@"移动方式" action:@selector(touchpadModeChanged:)];
+    self.interactionControl = [self selectorWithItems:@[@"准心", @"触摸"]
+                                                label:@"交互方式" action:@selector(touchpadModeChanged:)];
+    self.modeOptions = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self selectorGroup:self.movementControl], [self selectorGroup:self.interactionControl]
+    ]];
+    self.modeOptions.axis = UILayoutConstraintAxisHorizontal;
+    self.modeOptions.spacing = 12;
+    self.modeOptions.distribution = UIStackViewDistributionFillEqually;
+    self.controllerOptions = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self selectorGroup:self.controllerControl]
+    ]];
+    self.controllerOptions.axis = UILayoutConstraintAxisVertical;
+    self.controllerOptions.spacing = 10;
+    UIView *controllerCard = [self touchCardWithContents:@[self.controllerOptions]];
+
+    self.previewSlot = [[UIView alloc] init];
+    self.previewSlot.translatesAutoresizingMaskIntoConstraints = NO;
+    NSLayoutConstraint *aspect = [self.previewSlot.heightAnchor constraintEqualToAnchor:
+        self.previewSlot.widthAnchor multiplier:9.0 / 16.0];
+    aspect.priority = UILayoutPriorityDefaultHigh;
+    self.previewHeightLimit = [self.previewSlot.heightAnchor constraintLessThanOrEqualToConstant:240.0];
+    [NSLayoutConstraint activateConstraints:@[
+        aspect,
+        self.previewHeightLimit,
+    ]];
+    UILabel *previewTitle = [self label:@"当前布局" size:15.0 weight:UIFontWeightSemibold
+                                 color:NCLRColor(0.94, 0.94, 0.94, 1.0)];
+    UIButton *edit = [self button:@"编辑布局" action:@selector(openLayoutEditor) primary:YES];
+    [edit.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    [edit.widthAnchor constraintGreaterThanOrEqualToConstant:108].active = YES;
+    [edit setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    UIStackView *previewHeader = [[UIStackView alloc] initWithArrangedSubviews:@[previewTitle, edit]];
+    previewHeader.alignment = UIStackViewAlignmentCenter;
+    previewHeader.spacing = 12;
+    // One slider per scene: changing the menus cannot silently retarget the
+    // in-game value, and every scene stays visible and editable on its own.
+    self.touchpadOpacitySliders = [NSMutableDictionary dictionary];
+    self.touchpadOpacityValues = [NSMutableDictionary dictionary];
+    NSMutableArray<UIView *> *opacityOptions = [NSMutableArray array];
+    [opacityOptions addObject:[self label:@"场景不透明度" size:14.0 weight:UIFontWeightSemibold
+                                   color:NCLRColor(0.94, 0.94, 0.94, 1.0)]];
+    NSArray<NSString *> *sceneTitles = NCLRTouchpadSceneTitles();
+    NSArray<NSString *> *sceneIdentifiers = NCLRTouchpadSceneIdentifiers();
+    for (NSUInteger index = 0; index < sceneIdentifiers.count; index++) {
+        NSString *scene = sceneIdentifiers[index];
+        UISlider *slider = [[UISlider alloc] init];
+        slider.minimumValue = 0.15f;
+        slider.maximumValue = 1.0f;
+        slider.tag = (NSInteger)index;
+        slider.accessibilityIdentifier = [NSString stringWithFormat:@"nclr.touchpad.opacity.%@", scene];
+        slider.accessibilityLabel = [NSString stringWithFormat:@"%@触控不透明度",
+                                      index < sceneTitles.count ? sceneTitles[index] : scene];
+        slider.minimumTrackTintColor = NCLRColor(0.95, 0.95, 0.95, 1.0);
+        [slider addTarget:self action:@selector(touchpadOpacityChanged:)
+         forControlEvents:UIControlEventValueChanged];
+        [slider addTarget:self action:@selector(commitTouchpadOpacity:)
+         forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+        [slider.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+        UILabel *value = [self label:@"100%" size:11.0 weight:UIFontWeightSemibold
+                               color:NCLRColor(0.95, 0.95, 0.95, 1.0)];
+        value.textAlignment = NSTextAlignmentRight;
+        value.accessibilityLabel = [NSString stringWithFormat:@"%@不透明度百分比",
+                                     index < sceneTitles.count ? sceneTitles[index] : scene];
+        [value.widthAnchor constraintEqualToConstant:48.0].active = YES;
+        self.touchpadOpacitySliders[scene] = slider;
+        self.touchpadOpacityValues[scene] = value;
+        UILabel *title = [self label:index < sceneTitles.count ? sceneTitles[index] : scene
+                                size:13.0 weight:UIFontWeightRegular
+                               color:NCLRColor(0.78, 0.78, 0.78, 1.0)];
+        title.isAccessibilityElement = NO;
+        UIStackView *sliderRow = [[UIStackView alloc] initWithArrangedSubviews:@[slider, value]];
+        sliderRow.axis = UILayoutConstraintAxisHorizontal;
+        sliderRow.spacing = 10.0;
+        sliderRow.alignment = UIStackViewAlignmentCenter;
+        UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[title, sliderRow]];
+        row.axis = UILayoutConstraintAxisVertical;
+        row.spacing = 2;
+        [opacityOptions addObject:row];
+    }
+    UIStackView *opacityGroup = [[UIStackView alloc] initWithArrangedSubviews:opacityOptions];
+    opacityGroup.axis = UILayoutConstraintAxisVertical;
+    opacityGroup.spacing = 6;
+    self.touchpadOpacityOptions = opacityGroup;
+    UILabel *sensitivityTitle = [self label:@"视角灵敏度" size:14.0 weight:UIFontWeightSemibold
+                                      color:NCLRColor(0.94, 0.94, 0.94, 1.0)];
+    sensitivityTitle.isAccessibilityElement = NO;
+    self.touchSensitivitySlider = [[UISlider alloc] init];
+    self.touchSensitivitySlider.minimumValue = 0.5f;
+    self.touchSensitivitySlider.maximumValue = 2.0f;
+    self.touchSensitivitySlider.accessibilityLabel = @"触控视角灵敏度";
+    self.touchSensitivitySlider.accessibilityIdentifier = @"nclr.touch.sensitivity";
+    self.touchSensitivitySlider.minimumTrackTintColor = NCLRColor(0.95, 0.95, 0.95, 1.0);
+    [self.touchSensitivitySlider addTarget:self action:@selector(touchSensitivityChanged:)
+                          forControlEvents:UIControlEventValueChanged];
+    [self.touchSensitivitySlider addTarget:self action:@selector(commitTouchSensitivity:)
+                          forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+    [self.touchSensitivitySlider.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    self.touchSensitivityValue = [self label:@"100%" size:11.0 weight:UIFontWeightSemibold
+                                       color:NCLRColor(0.95, 0.95, 0.95, 1.0)];
+    self.touchSensitivityValue.textAlignment = NSTextAlignmentRight;
+    [self.touchSensitivityValue.widthAnchor constraintEqualToConstant:48.0].active = YES;
+    UIStackView *sensitivityRow = [[UIStackView alloc] initWithArrangedSubviews:@[
+        self.touchSensitivitySlider, self.touchSensitivityValue
+    ]];
+    sensitivityRow.axis = UILayoutConstraintAxisHorizontal;
+    sensitivityRow.spacing = 10.0;
+    sensitivityRow.alignment = UIStackViewAlignmentCenter;
+    UILabel *sensitivityHint = [self label:@"拖动场景时的视角转速，可调 50%～200%；100% 为默认，调低更便于精细瞄准。"
+                                      size:11.0 weight:UIFontWeightRegular
+                                     color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
+    sensitivityHint.numberOfLines = 0;
+    UIStackView *sensitivityOptions = [[UIStackView alloc] initWithArrangedSubviews:@[
+        sensitivityTitle, sensitivityRow, sensitivityHint
+    ]];
+    sensitivityOptions.axis = UILayoutConstraintAxisVertical;
+    sensitivityOptions.spacing = 4;
+    self.sensitivityOptions = sensitivityOptions;
+    [self.controllerOptions addArrangedSubview:sensitivityOptions];
+    self.previewSceneControl = [self selectorWithItems:NCLRTouchpadSceneTitles()
+                                                 label:@"预览场景" action:@selector(previewSceneChanged)];
+    self.previewSceneControl.selectedSegmentIndex = 0;
+    UIView *previewCard = [self touchCardWithContents:@[
+        previewHeader, self.previewSceneControl, self.previewSlot, self.touchpadOpacityOptions
+    ]];
+    self.touchWorkspace = [[UIStackView alloc] initWithArrangedSubviews:@[controllerCard, previewCard]];
+    self.touchWorkspace.axis = UILayoutConstraintAxisVertical;
+    self.touchWorkspace.spacing = 12;
+    self.controllerCardWidth = [controllerCard.widthAnchor constraintEqualToConstant:228];
+    [self.stack addArrangedSubview:self.touchWorkspace];
+
+    [self loadController:NCLRActiveTouchController()];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    if (self.controllerName) [self updatePreview];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGFloat width = CGRectGetWidth(self.view.bounds);
+    CGFloat height = CGRectGetHeight(self.view.bounds);
+    BOOL sideBySide = width >= 510 && height < 560;
+    UILayoutConstraintAxis axis = sideBySide ? UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
+    if (self.touchWorkspace.axis != axis) {
+        self.controllerCardWidth.active = NO;
+        self.touchWorkspace.axis = axis;
+        self.touchWorkspace.alignment = sideBySide ? UIStackViewAlignmentTop : UIStackViewAlignmentFill;
+        self.controllerCardWidth.active = sideBySide;
+    }
+    BOOL stackedOptions = sideBySide || width < 330;
+    self.modeOptions.axis = stackedOptions ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
+    self.modeOptions.distribution = stackedOptions ? UIStackViewDistributionFill : UIStackViewDistributionFillEqually;
+    self.previewHeightLimit.constant = MAX(120.0, MIN(240.0, height * 0.48));
+}
+
+- (UISegmentedControl *)selectorWithItems:(NSArray<NSString *> *)items label:(NSString *)label action:(SEL)action {
+    UISegmentedControl *control = [[UISegmentedControl alloc] initWithItems:items];
+    control.accessibilityLabel = label;
+    [control addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    [control.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    return control;
+}
+
+- (UIStackView *)selectorGroup:(UISegmentedControl *)control {
+    UILabel *caption = [self label:control.accessibilityLabel size:14.0 weight:UIFontWeightSemibold
+                             color:NCLRColor(0.94, 0.94, 0.94, 1.0)];
+    caption.isAccessibilityElement = NO;
+    UIStackView *group = [[UIStackView alloc] initWithArrangedSubviews:@[caption, control]];
+    group.axis = UILayoutConstraintAxisVertical;
+    group.spacing = 5;
+    return group;
+}
+
+- (UIView *)touchCardWithContents:(NSArray<UIView *> *)contents {
+    UIView *card = [self card];
+    UIStackView *body = [[UIStackView alloc] initWithArrangedSubviews:contents];
+    body.axis = UILayoutConstraintAxisVertical;
+    body.spacing = 10;
+    body.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:body];
+    [NSLayoutConstraint activateConstraints:@[
+        [body.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14],
+        [body.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
+        [body.topAnchor constraintEqualToAnchor:card.topAnchor constant:12],
+        [body.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12],
+    ]];
+    return card;
+}
+
+- (void)loadController:(NSString *)name {
+    if (self.touchpad && ![self saveTouchpadOpacity:NO]) return;
+    if (![self saveTouchSensitivity:NO]) return;
+    self.controllerName = name;
+    BOOL isTouchpad = [name isEqualToString:@"touchpad"];
+    if (isTouchpad) {
+        self.touchpad = NCLRReadTouchpadProfile();
+    } else {
+        self.touchpad = nil;
+        [NCLRKeymap.shared load];
+    }
+    self.controllerControl.selectedSegmentIndex = isTouchpad ? 0 : 1;
+    if (isTouchpad && self.modeOptions.superview == nil) {
+        // Keep the controller choices, movement options and sensitivity
+        // together in the left card, above the slider.
+        NSUInteger index = [self.controllerOptions.arrangedSubviews indexOfObject:self.sensitivityOptions];
+        if (index == NSNotFound) index = self.controllerOptions.arrangedSubviews.count;
+        [self.controllerOptions insertArrangedSubview:self.modeOptions atIndex:index];
+    } else if (!isTouchpad) {
+        [self.modeOptions removeFromSuperview];
+    }
+    [self syncTouchSensitivity];
+    [self updatePreview];
+}
+
+- (void)syncTouchpadOpacity {
+    if (!self.savedSceneOpacities) self.savedSceneOpacities = [NSMutableDictionary dictionary];
+    for (NSString *scene in NCLRTouchpadSceneIdentifiers()) {
+        CGFloat opacity = self.touchpad ? [self.touchpad opacityForScene:scene] : 1.0;
+        self.savedSceneOpacities[scene] = @(opacity);
+        UISlider *slider = self.touchpadOpacitySliders[scene];
+        UILabel *value = self.touchpadOpacityValues[scene];
+        if (!slider) continue;
+        slider.value = opacity;
+        NSString *text = [NSString stringWithFormat:@"%.0f%%", opacity * 100.0];
+        slider.accessibilityValue = text;
+        value.text = text;
+    }
+    self.touchpadOpacityOptions.hidden = self.touchpad == nil;
+}
+
+- (NSString *)opacitySceneForSlider:(UISlider *)slider {
+    NSArray<NSString *> *scenes = NCLRTouchpadSceneIdentifiers();
+    NSInteger index = slider.tag;
+    return index >= 0 && index < (NSInteger)scenes.count ? scenes[index] : nil;
+}
+
+- (CGFloat)currentTouchSensitivity {
+    if (self.touchpad) return self.touchpad.sensitivity;
+    if ([self.controllerName isEqualToString:@"keypad"]) return NCLRKeymap.shared.sensitivity;
+    return 1.0;
+}
+
+- (void)syncTouchSensitivity {
+    CGFloat sensitivity = [self currentTouchSensitivity];
+    self.savedTouchSensitivity = sensitivity;
+    self.touchSensitivitySlider.value = sensitivity;
+    self.touchSensitivitySlider.accessibilityValue = [NSString stringWithFormat:@"%.0f%%", sensitivity * 100.0];
+    self.touchSensitivityValue.text = self.touchSensitivitySlider.accessibilityValue;
+    self.sensitivityOptions.hidden = self.controllerName.length == 0;
+}
+
+- (void)touchSensitivityChanged:(UISlider *)sender {
+    if (self.touchpad) {
+        self.touchpad.sensitivity = sender.value;
+    } else if ([self.controllerName isEqualToString:@"keypad"]) {
+        NCLRKeymap.shared.sensitivity = sender.value;
+    } else {
+        return;
+    }
+    CGFloat sensitivity = [self currentTouchSensitivity];
+    self.touchSensitivityValue.text = [NSString stringWithFormat:@"%.0f%%", sensitivity * 100.0];
+    sender.accessibilityValue = self.touchSensitivityValue.text;
+}
+
+- (BOOL)saveTouchSensitivity:(BOOL)showError {
+    if (self.controllerName.length == 0) return YES;
+    if (fabs([self currentTouchSensitivity] - self.savedTouchSensitivity) < 0.0001) return YES;
+    NSError *error = nil;
+    BOOL saved;
+    if (self.touchpad) {
+        saved = [self.touchpad saveWithError:&error];
+        if (!saved) self.touchpad.sensitivity = self.savedTouchSensitivity;
+    } else {
+        saved = [NCLRKeymap.shared saveWithError:&error];
+        if (!saved) {
+            NCLRKeymap.shared.sensitivity = self.savedTouchSensitivity;
+            [NCLRKeymap.shared load];
+        }
+    }
+    if (!saved) {
+        [self syncTouchSensitivity];
+        if (showError) [self showTouchError:error];
+        return NO;
+    }
+    self.savedTouchSensitivity = [self currentTouchSensitivity];
+    return YES;
+}
+
+- (void)commitTouchSensitivity:(UISlider *)sender {
+    [self saveTouchSensitivity:YES];
+}
+
+- (void)touchpadOpacityChanged:(UISlider *)sender {
+    if (!self.touchpad) return;
+    NSString *scene = [self opacitySceneForSlider:sender];
+    if (!scene) return;
+    [self.touchpad setOpacity:sender.value forScene:scene];
+    CGFloat opacity = [self.touchpad opacityForScene:scene];
+    NSString *text = [NSString stringWithFormat:@"%.0f%%", opacity * 100.0];
+    self.touchpadOpacityValues[scene].text = text;
+    sender.accessibilityValue = text;
+    // The canvas observes NCLRTouchpadChanged; redraw at once instead of
+    // waiting for the view to be rebuilt.
+    [self.layoutPreview setNeedsDisplay];
+}
+
+- (BOOL)saveTouchpadOpacity:(BOOL)showError {
+    if (!self.touchpad) return YES;
+    NSError *error = nil;
+    BOOL changed = NO;
+    for (NSString *scene in NCLRTouchpadSceneIdentifiers()) {
+        NSNumber *saved = self.savedSceneOpacities[scene];
+        if (saved && fabs([self.touchpad opacityForScene:scene] - saved.doubleValue) >= 0.0001) {
+            changed = YES;
+            break;
+        }
+    }
+    if (!changed) return YES;
+    if (![self.touchpad saveWithError:&error]) {
+        for (NSString *scene in NCLRTouchpadSceneIdentifiers()) {
+            NSNumber *saved = self.savedSceneOpacities[scene];
+            if (saved) [self.touchpad setOpacity:saved.doubleValue forScene:scene];
+        }
+        [self syncTouchpadOpacity];
+        [self.layoutPreview setNeedsDisplay];
+        if (showError) [self showTouchError:error];
+        return NO;
+    }
+    for (NSString *scene in NCLRTouchpadSceneIdentifiers()) {
+        self.savedSceneOpacities[scene] = @([self.touchpad opacityForScene:scene]);
+    }
+    return YES;
+}
+
+- (void)commitTouchpadOpacity:(UISlider *)sender {
+    [self saveTouchpadOpacity:YES];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self saveTouchpadOpacity:NO];
+    [self saveTouchSensitivity:NO];
+}
+
+- (void)previewSceneChanged {
+    [self saveTouchpadOpacity:YES];
+    [self updatePreview];
+}
+
+- (NSString *)currentPreviewScene {
+    NSArray<NSString *> *scenes = NCLRTouchpadSceneIdentifiers();
+    NSInteger index = self.previewSceneControl.selectedSegmentIndex;
+    return index >= 0 && index < (NSInteger)scenes.count ? scenes[index] : scenes.firstObject;
+}
+
+- (void)updatePreview {
+    self.previewSceneControl.hidden = self.touchpad == nil;
+    [self.layoutPreview removeFromSuperview];
+    UIView *preview;
+    if (self.touchpad) {
+        self.movementControl.selectedSegmentIndex = [self.touchpad.movement isEqualToString:@"joystick"] ? 0 : 1;
+        self.interactionControl.selectedSegmentIndex = [self.touchpad.interaction isEqualToString:@"crosshair"] ? 0 : 1;
+        [self syncTouchpadOpacity];
+        preview = NCLRTouchpadPreview(self.touchpad, self.previewSceneControl.selectedSegmentIndex);
+    } else {
+        self.touchpadOpacityOptions.hidden = YES;
+        preview = [[NCLRKeypadPreview alloc] init];
+        preview.contentMode = UIViewContentModeRedraw;
+        preview.backgroundColor = NCLRSunkenSurface();
+        preview.isAccessibilityElement = YES;
+        preview.accessibilityLabel = @"游戏内触控布局预览";
+        preview.accessibilityTraits = UIAccessibilityTraitImage;
+    }
+    preview.userInteractionEnabled = NO;
+    preview.backgroundColor = NCLRSunkenSurface();
+    preview.layer.cornerRadius = 10;
+    preview.clipsToBounds = YES;
+    preview.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.previewSlot addSubview:preview];
+    NSLayoutConstraint *width = [preview.widthAnchor constraintEqualToAnchor:preview.heightAnchor multiplier:16.0 / 9.0];
+    width.priority = UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[
+        [preview.centerXAnchor constraintEqualToAnchor:self.previewSlot.centerXAnchor],
+        [preview.widthAnchor constraintLessThanOrEqualToAnchor:self.previewSlot.widthAnchor],
+        [preview.topAnchor constraintEqualToAnchor:self.previewSlot.topAnchor],
+        [preview.bottomAnchor constraintEqualToAnchor:self.previewSlot.bottomAnchor],
+        width,
+    ]];
+    self.layoutPreview = preview;
+}
+
+- (void)showTouchError:(NSError *)error {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"无法保存触控布局"
+        message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)controllerChanged:(UISegmentedControl *)sender {
+    NSString *next = sender.selectedSegmentIndex == 0 ? @"touchpad" : @"keypad";
+    if ([next isEqualToString:self.controllerName]) return;
+    NSString *previous = self.controllerName;
+    [self loadController:next];
+    NSError *error = nil;
+    BOOL saved = YES;
+    if (self.touchpad && ![NSFileManager.defaultManager fileExistsAtPath:NCLRTouchpadPath()]) {
+        saved = [self.touchpad saveWithError:&error];
+    } else if (!self.touchpad && ![NSFileManager.defaultManager fileExistsAtPath:NCLRKeypadPath()]) {
+        saved = [NCLRKeymap.shared saveWithError:&error];
+    }
+    if (!saved) {
+        [self loadController:previous];
+        [self showTouchError:error];
+        return;
+    }
+    [NSUserDefaults.standardUserDefaults setObject:next forKey:NCLRTouchControllerPreference];
+}
+
+- (void)touchpadModeChanged:(UISegmentedControl *)sender {
+    if (!self.touchpad) return;
+    NSString *previousMovement = self.touchpad.movement;
+    NSString *previousInteraction = self.touchpad.interaction;
+    self.touchpad.movement = self.movementControl.selectedSegmentIndex == 0 ? @"joystick" : @"dpad";
+    self.touchpad.interaction = self.interactionControl.selectedSegmentIndex == 0 ? @"crosshair" : @"touch";
+    NSError *error = nil;
+    if (![self.touchpad saveWithError:&error]) {
+        self.touchpad.movement = previousMovement;
+        self.touchpad.interaction = previousInteraction;
+        [self updatePreview];
+        [self showTouchError:error];
+    }
+}
+
+- (void)openLayoutEditor {
+    UIViewController *editor = self.touchpad
+        ? [[NCLRTouchpadEditorController alloc] initWithProfile:self.touchpad]
+        : [[NCLRKeymapController alloc] init];
+    editor.view.tintColor = NCLRAccent();
+    editor.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:editor animated:!UIAccessibilityIsReduceMotionEnabled() completion:nil];
 }
 @end
 
@@ -7395,8 +8026,9 @@ static CIContext *NCLRTransitionCIContext(void) {
             controller = c;
             break;
         }
-        case 5: controller = [[NCLRSettingsController alloc] init]; break;
-        case 6: controller = [[NCLRAccountController alloc] init]; break;
+        case 5: controller = [[NCLRTouchPageController alloc] init]; break;
+        case 6: controller = [[NCLRSettingsController alloc] init]; break;
+        case 7: controller = [[NCLRAccountController alloc] init]; break;
         default: controller = [[NCLRHomeController alloc] init]; break;
     }
     return controller;
@@ -7738,6 +8370,14 @@ static void NCLRTextInputEndHook(void) {
 @implementation NCLRAppDelegate
 - (BOOL)application:(UIApplication *)application
     didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+    if ([NCLRActiveTouchController() isEqualToString:@"touchpad"] &&
+        ![NSFileManager.defaultManager fileExistsAtPath:NCLRTouchpadPath()]) {
+        NSError *error = nil;
+        if (![NCLRReadTouchpadProfile() prepareForGameWithError:&error]) {
+            NSLog(@"Unable to create the default touchpad layout: %@", error);
+        }
+    }
+    (void)NCLRInputPreferences.shared;
     // Reconnect the background download session a previous launch left, so its
     // delegate hears about the files it finished while the app was away.
     (void)[NCLRBackgroundDownloads shared];

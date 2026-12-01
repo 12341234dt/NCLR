@@ -1,95 +1,58 @@
 # TouchController 触控模组（.hmod）
 
-把 [TouchController](https://github.com/TouchController/TouchController) 的核心触控操作移植成 NCLR 的 `.hmod` 模组。
+把 [TouchController](https://github.com/TouchController/TouchController)（Fabric/NeoForge/Forge，LGPL-3.0-or-later）的触控系统移植成 NCLR 的 `.hmod`。上游是 Java + Jetpack Compose 的 UI，Horizon 的引擎是 Rust，模组只能通过模组 API 重写，所以这里是**按功能重写**，不是逐行翻译。
 
-上游是 Java 版模组（Fabric / NeoForge / Forge，LGPL-3.0-or-later）。Horizon 的引擎是 Rust，模组只能通过模组 API 重写，所以这里是按功能重写的移植：摇杆 / 方向键、视角拖动之外的攻击与使用、跳跃、潜行、疾跑、背包、换手，加上可配置的位置和设置。上游的游戏内拖拽布局编辑器、Combine 界面、自定义按键绑定没有移植——布局在 NCLR 启动器自带的触控编辑器里调。
-
-## 为什么需要引擎改动
-
-模组 API 原本没有任何触摸钩子：iOS 上手指只喂给引擎内建的触控层，模组只能看到鼠标（`mouse_button_pre`、`mouse_scrolling`）和键位。所以这次移植包含两部分：
+## 组成
 
 | 部分 | 位置 | 作用 |
 | --- | --- | --- |
-| 模组 API 钩子 `touch_input` | `crates/horizon-mod-vocab/src/hooks/touch_input.rs`（声明）、`crates/horizon-client/src/game/native_hooks/touch_input.rs`（入口）、`crates/horizon-client/src/game/interface/pointer_capture.rs`（触发） | 把每根手指的 id、阶段、归一化坐标和画布尺寸交给模组；模组可以 `canceled = true` 认领这根手指 |
+| 模组 API 钩子 `touch_input` | `crates/horizon-mod-vocab/src/hooks/touch_input.rs`、`native_hooks/touch_input.rs`、`game/interface/pointer_capture.rs` | 把每根手指的 id、阶段、归一化坐标交给模组，模组可 `canceled` 认领 |
 | 模组包 | `mods/touch-controller/` | `touch_controller.hmod`（wasm 代码模组） |
 
-钩子是 cancel 契约：引擎内建的 `TouchControls` 只在模组没认领的手指上工作，所以两套控件不会同时响应同一根手指。钩子在 `hardware_input_attached` 判断之前触发，接键盘/鼠标时模组仍能拿到触摸；标题界面和加载界面的点击仍归菜单。
+引擎侧改动以 `patches/mod-api-touch-input.patch` 维护，由 `scripts/prepare-horizon.sh` 在 `ios-all.patch` 之后应用。
 
-引擎侧的改动以 `patches/mod-api-touch-input.patch` 维护，由 `scripts/prepare-horizon.sh` 在 `ios-all.patch` 之后自动应用。
+## 已实现
 
-## 数据流
+**19 种控件**：摇杆、D-Pad、攻击、使用、跳跃、潜行、疾跑、背包、换手、菜单、聊天、上升、下降、左划船、右划船、隐藏 HUD、切换视角、前进、自定义按钮。
 
-```
-iOS UIKit touch
-  → winit WindowEvent::Touch
-  → Game::touch_event
-      → touch_input 钩子（模组认领自己控件上的手指，画面上显示摇杆/按钮）
-      → 未被认领：内建 TouchControls（视角拖动、快捷栏点击、暂停按钮…）
-模组按下按钮
-  → ClientHost::set_mapping_down / click_mapping（原版按键映射，服务端看到正常客户端）
-模组摇杆
-  → movement_input 钩子的模拟轴（forward / strafe）
-```
+**每个控件的属性**：位置、大小、独立不透明度、锁定、名称、按钮文字与颜色、贴图类型（空/填充/精灵）、按下表现（换图/变亮/不变）、动作、D-Pad 中心附加键（普通/滑动/滑动锁定）、摇杆头大小与“推到底疾跑”、自定义按钮的物品图标。
 
-## 构建
+**手势**：按下（含按住持续）、双击（间隔可调）、四向滑动（含滑动锁定）、抓取、长按（时间与距离阈值可调）。
+
+**图层**：一个预设可以有多个图层，每层带显示条件（总是/从不/准星对准方块/准星对准实体/以上组合的 all、any、not），图层可增删切换。
+
+**预设**：内置 Default（摇杆）、Classic（D-Pad）、Click to interact（点按交互）；可另存为自定义预设、切换、删除。自定义预设存成 JSON（`horizon-mod-data/touch_controller/presets/*.json`），可手改、可带走。
+
+**游戏内界面**（摸黑键或用菜单按钮打开）：General（移动方式、控制风格、疾跑键位置、贴图组、尺寸、不透明度、死区、左手、长按判定、创造破坏按住时间、双击间隔）、Layout（控件列表、新增/删除/复制、动作/锚点/贴图/按下表现切换、缩放、不透明度、锁定、拖动、吸附、文字与物品 id 输入）、Presets、Layers、About。
+
+**编辑方式**：在 Layout 页直接拖动控件（鼠标或手指），或用按钮微调；锚点一键吸附；选中描边。
+
+## 与上游的差异（受 API/生态限制，逐项说明）
+
+| 项 | 状态 | 原因 |
+| --- | --- | --- |
+| 截图、全景截图 | ❌ | 模组 API 没有触发截图的接口 |
+| 玩家列表按钮 | ❌ | `key.playerlist` 不属于可按键的类别 |
+| JEI/REI/EMI/NEI 物品列表 | ❌ | Horizon 没有这些模组生态 |
+| “在地面/飞行中/可飞行/手持物品”图层条件 | ⚠️ 恒为 false | 客户端模组读不到本地玩家状态（引擎把这些读取留在服务端宿主里）；目前可用的只有准星对准方块/实体 |
+| 任意第三方按键绑定 | ⚠️ 改为动作列表 | 模组 API 只能按原版 gameplay/inventory 键位 + 自带动作 + 发命令；无法注入任意键 |
+| 顶栏自定义 | ⚠️ 用自由摆放代替 | 本实现没有“顶栏”这个容器，控件任意摆放（含屏幕顶部） |
+| 九宫格贴图的边距/边框颜色编辑 | ⚠️ 只有填充色/边框在 JSON 里 | 界面里只切换贴图类型，颜色值在预设文件里改 |
+| 物品选择界面 | ⚠️ 输入物品 id | 还没有可搜索的物品网格（`item_keys()` 可用，界面未做） |
+| 四套贴图 | ⚠️ 映射到四组原版精灵 | 不附带上游贴图；资源包缺精灵时退化成填充块 |
+| 上游那种 Compose 风格 UI | ⚠️ 列表式界面 | 模组只能在自己的 Screen 上用矩形/文字/精灵绘制 |
+
+## 构建与安装
 
 ```sh
-# 1. 准备引擎（首次，或引擎改动后）
-HORIZON_DIR="$PWD/.local/horizon" bash scripts/prepare-horizon.sh
-
-# 2. 编译模组（需要 .local/rustup 里的 1.99.1 工具链，脚本自己设置）
-bash mods/touch-controller/build.sh
+HORIZON_DIR="$PWD/.local/horizon" bash scripts/prepare-horizon.sh   # 引擎补丁（含 touch_input）
+bash mods/touch-controller/build.sh                                 # 产出 touch_controller.hmod
 ```
 
-产物：`mods/touch-controller/touch_controller.hmod`，同时把 `[wasm]` 的 sha512 / toolchain 写回项目的 `horizon-mod.toml`。
+把 `touch_controller.hmod` 导入 NCLR 的模组页（或放进 `Documents/horizon-mods/touch_controller.hmod`）并打开；需要带 `touch_input` 钩子和 `horizon-wasm-std-1.99.1.wasm` 的 IPA（本仓库构建）。
 
-## 安装与使用
-
-1. 用带 `touch_input` 钩子的构建（`ios/build.sh`，并把 `ios/wasm-std/` 打进去）生成 IPA。
-2. 把 `touch_controller.hmod` 导入 NCLR 的模组页，打开开关（文件放在 `Documents/horizon-mods/touch_controller.hmod`）。
-3. 进游戏后第一次触摸时控件出现。
-4. 在 NCLR 的触控编辑器里把重复的内建控件设为隐藏（摇杆、攻击、使用、跳跃、潜行、疾跑），保留暂停 / 设置等想要的按钮。两套控件同时显示不会互相抢手指，但会重叠。
-
-## 配置
-
-`config/touch_controller-client.toml`（首次启动自动生成，改完即热重载）：
-
-```toml
-[layout]
-mode = "joystick"        # joystick | dpad
-
-[stick]
-x = 0.170                # 屏幕宽度比例
-y = 0.700                # 屏幕高度比例
-size = 0.230             # 屏幕高度比例（直径）
-
-[button.attack]
-x = 0.855
-y = 0.855
-size = 0.093
-```
-
-其它 `[button.*]`：`use`、`jump`、`sneak`、`sprint`、`inventory`、`swap`。删掉一行就恢复内置值；越界值会被拉回屏幕内。
-
-选项 → 模组 → TouchController → 配置：
-
-| 设置 | 作用 |
-| --- | --- |
-| 布局 | 摇杆 / 方向键（选方向键会覆盖配置文件的 joystick） |
-| 控件大小 | 0.6–1.6 倍 |
-| 控件不透明度 | 0.2–1.0 |
-| 摇杆死区 | 0–0.45 |
-| 左手模式 | 左右镜像 |
-| 潜行开关 | 点一下保持潜行，再点取消；关掉则按住才潜行 |
-
-## 已知限制
-
-- 只能跑在带 `touch_input` 钩子的引擎上：上游 Horizon 没有这个钩子，官方 SDK 也没有。
-- 模组不能打开暂停菜单（模组 API 只给 `close_screen` / `open_inventory`），所以暂停按钮仍用内建的。
-- 没有点按世界瞄准的 tap 模式：那需要模组接管视角拖动（目前视角仍由内建触控处理，灵敏度走游戏设置）。
-- 布局编辑在配置文件和启动器里做，游戏内没有拖拽界面。
-- wasm 模组需要 `horizon-wasm-std-1.99.1.wasm`（`ios/wasm-std/` 已有，`ios/build.sh` 的 `WASM_STD_DIR` 会打进 app）。
+进游戏后第一次触摸时控件出现；建议在 NCLR 启动器的触控编辑器里把重复的内建控件隐藏，保留暂停等想要的按钮。
 
 ## 许可
 
-模组包与引擎改动均按 LGPL-3.0-or-later 发布，与上游一致。控件外观、默认布局、文案和配置格式为本次移植新写，不含上游 Java 代码或贴图。
+LGPL-3.0-or-later，与上游一致。控件外观、默认布局、文案、JSON 格式为本次移植新写，不含上游 Java 代码或贴图。

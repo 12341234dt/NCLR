@@ -17,6 +17,13 @@ if [ ! -d "$HORIZON_DIR/crates/horizon-core" ]; then
     cat "$ARCHIVE_PARTS".?? | tar -xzf - -C "$HORIZON_DIR"
 fi
 
+# Stop Git discovery at the parent so vendor trees inside this checkout are
+# patched relative to Horizon even when they do not have their own .git.
+HORIZON_DIR="$(cd "$HORIZON_DIR" && pwd -P)"
+apply_horizon_patch() {
+    (cd "$HORIZON_DIR" && GIT_CEILING_DIRECTORIES="$(dirname "$HORIZON_DIR")" git apply "$@")
+}
+
 # The port crate plus the four crates it depends on.
 rm -rf "$HORIZON_DIR/crates/horizon-ios"
 cp -R "$ROOT/port/horizon-ios" "$HORIZON_DIR/crates/horizon-ios"
@@ -72,28 +79,22 @@ elif 'winit = { path = "third_party/winit" }' not in text:
 workspace.write_text(text)
 PY
 
-if (cd "$HORIZON_DIR" && git apply --check "$ROOT/patches/ios-all.patch"); then
-    (cd "$HORIZON_DIR" && git apply "$ROOT/patches/ios-all.patch")
-elif (cd "$HORIZON_DIR" && git apply --reverse --check "$ROOT/patches/ios-all.patch"); then
-    echo "iOS patch already applied"
+# The engine overlay: one patch carrying the merged iOS L10.x fixes, the wasm
+# group memory limit (issue #4) and 触控next's touch controls. It is the
+# three-way merge of patches/ios-all.patch, the touchpad-*.patch stack and
+# patches/wasm-memory.patch against 69ab572; those files stay for provenance
+# and are no longer applied one by one.
+if apply_horizon_patch --check "$ROOT/patches/ios-merged.patch"; then
+    apply_horizon_patch "$ROOT/patches/ios-merged.patch"
+elif apply_horizon_patch --reverse --check "$ROOT/patches/ios-merged.patch"; then
+    echo "merged engine patch already applied"
 else
-    echo "iOS patch does not apply to $PIN" >&2
+    echo "merged engine patch does not apply to $PIN" >&2
     exit 1
 fi
 
-# Patches that build on the iOS one, so they have to come after it: the mod
-# API's touch hook (which the TouchController .hmod builds against) and the
-# wasm group memory limit that keeps a group's linear memory from reserving
-# wasm32's whole 4 GiB address space on iOS.
-for patch in mod-api-touch-input wasm-memory; do
-    if (cd "$HORIZON_DIR" && git apply --check "$ROOT/patches/$patch.patch"); then
-        (cd "$HORIZON_DIR" && git apply "$ROOT/patches/$patch.patch")
-    elif (cd "$HORIZON_DIR" && git apply --reverse --check "$ROOT/patches/$patch.patch"); then
-        echo "$patch already applied"
-    else
-        echo "patch $patch does not apply to $PIN" >&2
-        exit 1
-    fi
-done
+# The experimental touch sprites are embedded by the renderer at build time.
+mkdir -p "$HORIZON_DIR/crates/horizon-client-render/src/touch/assets"
+cp -R "$ROOT/assets/bedrock-touch/." "$HORIZON_DIR/crates/horizon-client-render/src/touch/assets/"
 
 echo "prepared $HORIZON_DIR at $PIN"

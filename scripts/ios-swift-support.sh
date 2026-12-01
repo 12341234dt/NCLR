@@ -38,6 +38,10 @@ nclr_uses_swift_sidebar() {
         grep -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]*[<"]NCLRSidebar[.]h[>"]' "$1"
 }
 
+nclr_uses_touchpad_layout() {
+    grep -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]*[<"]NCLRTouchpad[.]h[>"]' "$1"
+}
+
 nclr_compile_ios_sources() {
     local source="$1"
     local objects="$2"
@@ -59,10 +63,27 @@ nclr_compile_ios_sources() {
         IOS_LINKER=(xcrun --sdk "$SDK_NAME" swiftc -sdk "$SDK" -target "$IOS_TARGET")
     fi
 
+    if nclr_uses_touchpad_layout "$source"; then
+        xcrun --sdk "$SDK_NAME" clang \
+            -target "$IOS_TARGET" -isysroot "$SDK" \
+            -fobjc-arc -O2 -I "$ROOT/ios" \
+            -c "$ROOT/ios/NCLRTouchpad.m" -o "$objects/NCLRTouchpad.o"
+        IOS_OBJECTS+=("$objects/NCLRTouchpad.o")
+    fi
+
     xcrun --sdk "$SDK_NAME" clang \
         -target "$IOS_TARGET" -isysroot "$SDK" \
         -fobjc-arc -O2 -I "$ROOT/ios" \
         -c "$source" -o "$objects/main.o"
+}
+
+nclr_stage_touchpad_resources() {
+    local source="$1"
+    local app="$2"
+    if nclr_uses_touchpad_layout "$source"; then
+        # Finder metadata on imported artwork cannot be signed in an iOS bundle.
+        cp -RX "$ROOT/assets/bedrock-touch" "$app/touchpad-assets"
+    fi
 }
 
 nclr_embed_swift_runtime() {

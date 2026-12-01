@@ -51,7 +51,12 @@ pub extern "C" fn horizon_ios_hardware_key(
     modifiers: u8,
 ) {
     #[cfg(target_os = "ios")]
-    winit::platform::ios::send_hardware_key(usage, pressed != 0, repeat != 0, modifiers);
+    {
+        if pressed != 0 && repeat == 0 {
+            horizon_client::entry::note_ios_keyboard_mouse_input();
+        }
+        winit::platform::ios::send_hardware_key(usage, pressed != 0, repeat != 0, modifiers);
+    }
     #[cfg(not(target_os = "ios"))]
     let _ = (usage, pressed, repeat, modifiers);
 }
@@ -60,7 +65,12 @@ pub extern "C" fn horizon_ios_hardware_key(
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_hardware_mouse_motion(dx: f64, dy: f64, x: f64, y: f64) {
     #[cfg(target_os = "ios")]
-    winit::platform::ios::send_hardware_mouse_motion(dx, dy, x, y);
+    {
+        if dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0) {
+            horizon_client::entry::note_ios_keyboard_mouse_input();
+        }
+        winit::platform::ios::send_hardware_mouse_motion(dx, dy, x, y);
+    }
     #[cfg(not(target_os = "ios"))]
     let _ = (dx, dy, x, y);
 }
@@ -69,7 +79,12 @@ pub extern "C" fn horizon_ios_hardware_mouse_motion(dx: f64, dy: f64, x: f64, y:
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_hardware_mouse_button(button: i32, pressed: i32) {
     #[cfg(target_os = "ios")]
-    winit::platform::ios::send_hardware_mouse_button(button as u8, pressed != 0);
+    {
+        if pressed != 0 {
+            horizon_client::entry::note_ios_keyboard_mouse_input();
+        }
+        winit::platform::ios::send_hardware_mouse_button(button as u8, pressed != 0);
+    }
     #[cfg(not(target_os = "ios"))]
     let _ = (button, pressed);
 }
@@ -77,7 +92,12 @@ pub extern "C" fn horizon_ios_hardware_mouse_button(button: i32, pressed: i32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_hardware_mouse_scroll(dx: f64, dy: f64) {
     #[cfg(target_os = "ios")]
-    winit::platform::ios::send_hardware_mouse_scroll(dx, dy);
+    {
+        if dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0) {
+            horizon_client::entry::note_ios_keyboard_mouse_input();
+        }
+        winit::platform::ios::send_hardware_mouse_scroll(dx, dy);
+    }
     #[cfg(not(target_os = "ios"))]
     let _ = (dx, dy);
 }
@@ -212,6 +232,7 @@ pub extern "C" fn horizon_ios_run(resources: *const c_char, game_dir: *const c_c
             );
             // The launcher's Mods page reads this after the run; a refused
             // behaviour also disables that mod's content (`startup_refused`).
+            let _ = WASM_REFUSAL_REPORT.set(launch.context.game_dir.join("nclr-wasm-refusals.txt"));
             let report: String = wasm
                 .refused
                 .iter()
@@ -227,7 +248,17 @@ pub extern "C" fn horizon_ios_run(resources: *const c_char, game_dir: *const c_c
             (ids, wasm)
         },
         horizon_client::entry::CodeRuntime {
-            initialize: horizon_mod_wasm::initialize,
+            initialize: |inventory| {
+                horizon_mod_wasm::initialize(inventory);
+                if let Some(path) = WASM_REFUSAL_REPORT.get() {
+                    let report: String = horizon_mod_wasm::refused().iter()
+                        .map(|(id, why)| format!("{id}\t{why}\n"))
+                        .collect();
+                    if let Err(error) = std::fs::write(path, report) {
+                        eprintln!("write wasm initialization refusals: {error}");
+                    }
+                }
+            },
             refusal: |id| horizon_mod_wasm::refusal(id).map(|reason| reason.to_string()),
             startup_refused: |id| {
                 horizon_mod_wasm::refused()
@@ -239,6 +270,8 @@ pub extern "C" fn horizon_ios_run(resources: *const c_char, game_dir: *const c_c
     );
     0
 }
+static WASM_REFUSAL_REPORT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
 /// The resource tables a prepared folder cannot boot without (`route3/AUDIT.md`).
 ///
 /// Only the ones the device cannot derive: `assets/`, `data/` and most of

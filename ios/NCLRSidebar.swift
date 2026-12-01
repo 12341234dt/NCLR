@@ -106,13 +106,15 @@ private struct NCLRSidebarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let items = [
-        (title: "主页", symbol: "house.fill"),
+        (title: "游戏", symbol: "cube.fill"),
         (title: "版本", symbol: "square.stack.3d.up.fill"),
-        (title: "模组", symbol: "puzzlepiece.extension.fill"),
+        (title: "模组", symbol: "shippingbox.fill"),
         (title: "光影", symbol: "sun.max.fill"),
         (title: "资源包", symbol: "square.grid.2x2.fill"),
+        (title: "触控", symbol: "pointer.arrow.ipad"),
         (title: "设置", symbol: "gearshape.fill")
     ]
+    private var accountPage: Int { items.count }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -240,7 +242,7 @@ private struct NCLRSidebarView: View {
 
     private var accountButton: some View {
         Button {
-            selectionHandler(6)
+            selectionHandler(accountPage)
         } label: {
             HStack(spacing: 10) {
                 AsyncImage(url: state.account.avatarURL) { image in
@@ -271,7 +273,7 @@ private struct NCLRSidebarView: View {
             .padding(.vertical, 8)
             .frame(minHeight: 52)
             .background {
-                if state.selectedPage == 6 {
+                if state.selectedPage == accountPage {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(palette.selection)
                 }
@@ -280,7 +282,7 @@ private struct NCLRSidebarView: View {
         }
         .accessibilityLabel("\(state.account.name)，\(state.account.detail)")
         .accessibilityHint("管理账号")
-        .accessibilityAddTraits(state.selectedPage == 6 ? .isSelected : [])
+        .accessibilityAddTraits(state.selectedPage == accountPage ? .isSelected : [])
         .accessibilityIdentifier("nclr.sidebar.account")
     }
 }
