@@ -1,58 +1,33 @@
 # TouchController for NCLR
 
-把 [TouchController](https://github.com/TouchController/TouchController) 的核心触控操作移植成 NCLR 的 `.hmod` 模组。
+[TouchController](https://github.com/TouchController/TouchController) 的触控系统移植成 NCLR 的 `.hmod`（LGPL-3.0-or-later，与上游一致）。
 
-上游是 Java 版模组（Fabric/NeoForge/Forge，LGPL-3.0-or-later），依赖 Combine GUI 库和一整套游戏内布局编辑器；Horizon/NCLR 的游戏本体是 Rust，模组只能通过模组 API 重写，因此这里是**按功能重写**的移植，不是逐行翻译。许可证沿用上游的 LGPL-3.0-or-later。
+上游是 Java 版模组（Fabric/NeoForge/Forge，依赖 Combine 与 Jetpack Compose），Horizon 是 Rust 引擎，所以这里是**按功能重写**：控件、手势、图层、预设、贴图与游戏内设置界面都重做在模组 API 上。
 
 ## 功能
 
-- 摇杆（按推开的距离模拟移动）或方向键（四个移动键）两种布局
-- 攻击、使用：按下即点一次，按住持续（挖方块、拉弓、连续放置都正常）
-- 跳跃、疾跑（按住）、潜行（默认点按开关，可在设置里改回按住）
-- 背包、交换副手
-- 左手模式（左右镜像）、控件大小、不透明度、摇杆死区、潜行开关
-- 位置由 `config/touch_controller-client.toml` 决定，逐控件可改；其余选项在 **选项 > 模组 > TouchController > 配置** 里
+- **19 种控件**：摇杆、D-Pad、攻击、使用、跳跃、潜行、疾跑、背包、换手、菜单、聊天、上升、下降、左/右划船、隐藏 HUD、切换视角、前进、自定义按钮
+- **属性**：位置、大小、独立不透明度、锁定、名称、文字与颜色、贴图类型（空/填充/精灵）、按下表现、动作、D-Pad 中心附加键、摇杆头大小与推到底疾跑、物品图标
+- **手势**：按下持续、双击、四向滑动（含滑动锁定）、抓取、长按（时间/距离阈值）
+- **图层**：按条件显示，可增删（准星对准方块/实体可用；玩家状态类条件受限，见下）
+- **预设**：3 个内置 + 自定义，存成 JSON 可手改，可切换/另存/删除
+- **游戏内界面**：General / Layout / Presets / Layers / About；Layout 页可拖动控件、改动作、锚点吸附、复制删除、输入文字与物品 id
 
-不包含（上游有、这里没有）：游戏内拖拽布局编辑器、点按世界瞄准的 tap 模式、自定义按键绑定、多套预设、Combine 界面。布局直接在 NCLR 启动器的触控编辑器里调，比在游戏里拖更省事。
-
-## 原理
-
-模组调用 `touch_input` 钩子拿手指事件（id、阶段、坐标），自己画控件；手指落在控件上时把事件"认领"（`canceled = true`），引擎内建的触控层就不会对同一根手指再响应。按键通过 `set_mapping_down` / `click_mapping` 按原版按键映射走，服务端看到的和正常客户端一样；移动走 `movement_input` 的模拟轴。
-
-`touch_input` 是本仓库的 Horizon 分支新增的模组 API 钩子（`crates/horizon-mod-vocab/src/hooks/touch_input.rs`，在 `Game::touch_event` 里触发）。**上游 Horizon 没有这个钩子，所以这个 .hmod 只能跑在带该钩子的引擎上**（即本仓库构建的 IPA）。
-
-## 安装
-
-1. NCLR 需要带 `touch_input` 钩子和 `horizon-wasm-std-1.99.1.wasm` 的构建（本仓库 `ios/build.sh` + `WASM_STD_DIR=ios/wasm-std`）。
-2. 把 `touch_controller.hmod` 导入 NCLR（模组页右上角导入，或直接用文件 App 放进 `Documents/horizon-mods/`），在模组页打开它。
-3. 进游戏后第一次触摸屏幕时控件出现；在 NCLR 的触控编辑器里把**重复的**控件（摇杆、攻击、使用、跳跃、潜行、疾跑）设为隐藏，只留暂停/设置等你想要的，避免两套控件叠在一起。
-
-## 配置
-
-`config/touch_controller-client.toml`（首次启动自动生成）：
-
-```toml
-[layout]
-mode = "joystick"      # 或 "dpad"
-
-[button.attack]
-x = 0.855              # 屏幕宽度的比例，0 左 1 右
-y = 0.855              # 屏幕高度的比例，0 上 1 下
-size = 0.093           # 屏幕高度的比例
-```
-
-删掉某一行就恢复该控件的内置值；超出屏幕的数值会被拉回边缘。设置里的"控件大小/不透明度/左手模式/布局"在这个文件之上生效。
+不支持（受 API 与生态限制）：截图、全景截图、玩家列表按钮、JEI/REI/EMI 物品列表、读不到本地玩家状态的图层条件（恒 false）、任意第三方按键注入、上游的顶栏容器与 Compose 风格界面。详见仓库 `docs/touch-controller.md`。
 
 ## 构建
 
 ```sh
-# 需要 Rust 1.99.1 + rust-src + wasm32-unknown-unknown（工具会自动装）
-cargo horizon-mod build --wasm        # 产出 target/horizon-mod/touch_controller.hmod
-cargo horizon-mod check target/horizon-mod/touch_controller.hmod
+# 需要本仓库的 Horizon 检出（带 touch_input 钩子）与 .local/rustup 里的 1.99.1
+HORIZON_DIR="$PWD/.local/horizon" bash scripts/prepare-horizon.sh
+bash mods/touch-controller/build.sh     # → touch_controller.hmod
 ```
 
-`Cargo.toml` 里 `horizon-mod-api` 指向 `.horizon/sdk/api/crates/horizon-mod-api`：由 `cargo horizon-mod new` 拉取的 SDK，或（本仓库的做法）指到本地 Horizon 签出，因为这里需要带 `touch_input` 的自定义 API。
+`Cargo.toml` 里的 `horizon-mod-api` 指向 `.horizon/sdk/api/crates/horizon-mod-api`：由 `cargo horizon-mod new` 拉取的 SDK，或（本仓库做法）指到本地检出——因为需要带 `touch_input` 的自定义 API。`build.sh` 会把它指到 `$HORIZON_DIR/crates/horizon-mod-api`。
 
-## 许可
+## 数据
 
-LGPL-3.0-or-later，与上游一致。控件外观、默认布局和文案为本次移植新写；不包含上游的任何 Java 代码或贴图。
+- 预设：`horizon-mod-data/touch_controller/presets/<name>.json`
+- 当前预设：`horizon-mod-data/touch_controller/state.json`
+
+预设格式见 `src/model.rs` 的 `Layout::to_text`，一个文件就是一份完整布局（选项 + 图层 + 控件）。

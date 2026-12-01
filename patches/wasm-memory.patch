@@ -1,7 +1,8 @@
 diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/lib.rs
+index 731641b..7d54ed9 100644
 --- a/crates/horizon-mod-wasm/src/lib.rs
 +++ b/crates/horizon-mod-wasm/src/lib.rs
-@@ -120,12 +120,6 @@
+@@ -121,12 +121,6 @@ pub enum Refusal {
      PointLayout { built: u64, game: u64 },
      /// The game has no shared Rust standard library beside its executable.
      NoStd,
@@ -14,7 +15,7 @@ diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/li
      /// A running group trapped or exhausted a resource limit.
      Stopped,
      /// Another thread owns a group whose import is running native code.
-@@ -177,14 +171,6 @@
+@@ -178,14 +172,6 @@ impl std::fmt::Display for Refusal {
                  )
              }
              Self::NoStd => write!(f, "this game has no wasm standard library member"),
@@ -29,7 +30,7 @@ diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/li
              Self::Stopped => write!(f, "stopped after a trap or resource limit"),
              Self::Busy => write!(f, "its wasm group is busy"),
          }
-@@ -752,25 +738,27 @@
+@@ -710,25 +696,27 @@ pub fn load(std_member: &[u8], packages: Vec<WasmPackage>) -> Loaded {
  }
  
  /// A group's memory, in MiB: the largest any member declares, else 1 GiB, within the instance's
@@ -61,24 +62,21 @@ diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/li
 -        }),
 -        Some(declared_mib) => Ok(declared_mib),
 -        None => Ok(runtime::DEFAULT_GROUP_MEMORY_MIB.min(cap_mib)),
--    }
 +                .join("+")
 +        );
-+    }
+     }
 +    declared
 +        .unwrap_or(runtime::DEFAULT_GROUP_MEMORY_MIB)
 +        .min(cap_mib)
  }
  
  fn load_with_cache(
-@@ -839,11 +827,13 @@
+@@ -808,9 +796,13 @@ fn load_with_cache_multi(
                  name: member.name,
                  module: member.module,
              }));
 -            let attempt = group_memory(&manifests, memory_cap_mib)
--                .and_then(|memory_mib| {
--                    WasmMod::instantiate(&engine, memory_mib, &members, cache)
--                })
+-                .and_then(|memory_mib| WasmMod::instantiate(&engine, memory_mib, &members, cache))
 -                .and_then(|mods| check_subscriptions(mods, indices.len()));
 +            let attempt = WasmMod::instantiate(
 +                &engine,
@@ -89,8 +87,8 @@ diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/li
 +            .and_then(|mods| check_subscriptions(mods, indices.len()));
              match attempt {
                  Ok(mods) => {
-                     chosen = Some(mods);
-@@ -1167,42 +1157,21 @@
+                     diagnostics.push(format!("group {} linked with {std_name}", names.join("+")));
+@@ -1147,42 +1139,21 @@ mod tests {
          let library = declaring("big_lib", 'a', Some(2048));
          let addon = declaring("addon", 'b', Some(1536));
          let plain = declaring("plain", 'c', None);
@@ -105,9 +103,12 @@ diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/li
 -            group_memory(&[("member", &plain.manifest)], 512).unwrap(),
 -            512
 -        );
--    }
--
--    #[test]
++        assert_eq!(group(&[&plain]), 1024);
++        assert_eq!(group(&[&library, &addon, &plain]), 2048);
++        assert_eq!(group_memory(&[("member", &plain.manifest)], 512), 512);
+     }
+ 
+     #[test]
 -    fn a_declared_need_above_the_instance_cap_refuses_the_group_at_load_by_name() {
 -        let loaded = load_with_cache(
 -            b"",
@@ -131,12 +132,6 @@ diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/li
 -            refused,
 -            [format!("addon: {why}"), format!("big_lib: {why}")]
 -        );
-+        assert_eq!(group(&[&plain]), 1024);
-+        assert_eq!(group(&[&library, &addon, &plain]), 2048);
-+        assert_eq!(group_memory(&[("member", &plain.manifest)], 512), 512);
-+    }
-+
-+    #[test]
 +    fn a_declared_need_above_the_instance_cap_is_lowered_to_the_cap() {
 +        let library = declaring("big_lib", 'a', Some(2048));
 +        let manifests = [("libbig_lib.so", &library.manifest)];
@@ -145,22 +140,11 @@ diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/li
      }
  
      fn ids(packages: &[WasmPackage], groups: &[Vec<usize>]) -> Vec<Vec<String>> {
-diff --git a/crates/horizon-mod-wasm/src/runtime.rs b/crates/horizon-mod-wasm/src/runtime.rs
---- a/crates/horizon-mod-wasm/src/runtime.rs
-+++ b/crates/horizon-mod-wasm/src/runtime.rs
-@@ -910,7 +910,7 @@
-         store.limiter(|state| &mut state.limits);
-         store.set_epoch_deadline(horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
-         let mut armed = false;
--        let mut group = Group::link_cached_with(store, members, cache, |store, module, name| {
-+        let mut group = Group::link_cached_with(store, members, memory_mib, cache, |store, module, name| {
-             // Compilation is not guest execution and must not consume its load deadline.
-             if !armed {
-                 store.set_epoch_deadline(horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
 diff --git a/crates/horizon-mod-wasm/src/link.rs b/crates/horizon-mod-wasm/src/link.rs
+index b7624e0..81b0dbb 100644
 --- a/crates/horizon-mod-wasm/src/link.rs
 +++ b/crates/horizon-mod-wasm/src/link.rs
-@@ -41,6 +41,8 @@
+@@ -41,6 +41,8 @@ pub enum LinkError {
      Malformed { member: String, why: String },
      /// The member asks for more memory or table than a group may have.
      TooLarge { member: String },
@@ -169,7 +153,7 @@ diff --git a/crates/horizon-mod-wasm/src/link.rs b/crates/horizon-mod-wasm/src/l
      /// The member imports a function or address no member before it provides.
      Unresolved { member: String, symbol: String },
      /// Two members export one name.
-@@ -76,6 +78,13 @@
+@@ -76,6 +78,13 @@ impl fmt::Display for LinkError {
              Self::NoDylink { member } => write!(f, "{member}: not a shared module (no dylink.0)"),
              Self::Malformed { member, why } => write!(f, "{member}: {why}"),
              Self::TooLarge { member } => write!(f, "{member}: needs more memory than a group has"),
@@ -183,7 +167,7 @@ diff --git a/crates/horizon-mod-wasm/src/link.rs b/crates/horizon-mod-wasm/src/l
              Self::Unresolved { member, symbol } => {
                  write!(f, "{member}: imports {symbol}, which no earlier member has")
              }
-@@ -141,23 +150,34 @@
+@@ -141,23 +150,34 @@ pub struct Group<T: 'static = ()> {
  impl Group<()> {
      /// Links a group without host imports (useful for plain shared libraries).
      pub fn link(engine: &Engine, members: &[Member<'_>]) -> Result<Self, LinkError> {
@@ -221,7 +205,7 @@ diff --git a/crates/horizon-mod-wasm/src/link.rs b/crates/horizon-mod-wasm/src/l
          cache: Option<&crate::module_cache::ModuleCache>,
          mut host: impl FnMut(&mut Store<T>, &str, &str) -> Option<Extern>,
      ) -> Result<Self, LinkError> {
-@@ -205,9 +225,21 @@
+@@ -205,9 +225,21 @@ impl<T: 'static> Group<T> {
              member: member.to_owned(),
              why: format!("{why:#}"),
          };
@@ -245,9 +229,10 @@ diff --git a/crates/horizon-mod-wasm/src/link.rs b/crates/horizon-mod-wasm/src/l
          .map_err(|e| load(e, "group"))?;
          let table_len = table_next + got_funcs;
 diff --git a/crates/horizon-mod-wasm/src/module_cache_tests.rs b/crates/horizon-mod-wasm/src/module_cache_tests.rs
+index ae6acd9..bca208a 100644
 --- a/crates/horizon-mod-wasm/src/module_cache_tests.rs
 +++ b/crates/horizon-mod-wasm/src/module_cache_tests.rs
-@@ -360,6 +360,7 @@
+@@ -360,6 +360,7 @@ fn group_linker_uses_cache_and_programmatic_linking_leaves_it_empty() {
              let mut group = Group::link_cached_with(
                  Store::new(&engine, ()),
                  &members,
@@ -255,10 +240,24 @@ diff --git a/crates/horizon-mod-wasm/src/module_cache_tests.rs b/crates/horizon-
                  Some(&cache),
                  |_, _, _| None,
              )
+diff --git a/crates/horizon-mod-wasm/src/runtime.rs b/crates/horizon-mod-wasm/src/runtime.rs
+index 932545a..8842141 100644
+--- a/crates/horizon-mod-wasm/src/runtime.rs
++++ b/crates/horizon-mod-wasm/src/runtime.rs
+@@ -910,7 +910,7 @@ impl WasmMod {
+         store.limiter(|state| &mut state.limits);
+         store.set_epoch_deadline(horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
+         let mut armed = false;
+-        let mut group = Group::link_cached_with(store, members, cache, |store, module, name| {
++        let mut group = Group::link_cached_with(store, members, memory_mib, cache, |store, module, name| {
+             // Compilation is not guest execution and must not consume its load deadline.
+             if !armed {
+                 store.set_epoch_deadline(horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
 diff --git a/crates/horizon-mod-wasm/tests/link.rs b/crates/horizon-mod-wasm/tests/link.rs
+index a66aa29..539a0d6 100644
 --- a/crates/horizon-mod-wasm/tests/link.rs
 +++ b/crates/horizon-mod-wasm/tests/link.rs
-@@ -369,5 +369,39 @@
+@@ -369,5 +369,39 @@ fn self_got_private_function_does_not_bind_an_earlier_public_function() {
      })
  }
  
