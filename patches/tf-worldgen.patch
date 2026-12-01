@@ -1,3 +1,23 @@
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 55bd735..4182706 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -11333,8 +11333,14 @@ pub(crate) fn run_with(
+     crate::game::part_admission::admit_parts(mod_api::__private::mods())?;
+     // The structure types those mods registered, handed to the engine before
+     // any world opens, as its StructureRegistry reads them.
++    let mut installed_structure_types = native_structure_types::installed_structure_types();
++    // NclRf private train: the Twilight Forest port's single-template landmark
++    // structures (its structure JSONs name `twilightforest:landmark`).
++    installed_structure_types.extend(
++        horizon_world::worldgen::structure::tf_landmarks::installed_structure_types(),
++    );
+     if horizon_world::worldgen::structure::mod_types::install_mod_structure_types(
+-        native_structure_types::installed_structure_types(),
++        installed_structure_types,
+     )
+     .is_err()
+     {
 diff --git a/crates/horizon-client/src/game/administration/commands/mod.rs b/crates/horizon-client/src/game/administration/commands/mod.rs
 index c8bcbfc..889ce15 100644
 --- a/crates/horizon-client/src/game/administration/commands/mod.rs
@@ -462,3 +482,15 @@ index 814c838..f198b15 100644
          if left_out.is_empty() {
              return warnings;
          }
+diff --git a/crates/horizon-world/src/worldgen/structure.rs b/crates/horizon-world/src/worldgen/structure.rs
+index ae37327..afa841d 100644
+--- a/crates/horizon-world/src/worldgen/structure.rs
++++ b/crates/horizon-world/src/worldgen/structure.rs
+@@ -24,6 +24,7 @@ pub mod start_checks;
+ pub mod stronghold;
+ pub mod template;
+ pub mod temple;
++pub mod tf_landmarks;
+ 
+ use horizon_core::geometry::Direction;
+ use processor::ProcessorList;
