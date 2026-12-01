@@ -611,6 +611,45 @@ index 23deb08..d19195b 100644
      let (timelines, clock) = match settings.day_cycle.as_str() {
          "nether" => (json!("#minecraft:in_nether"), None),
          "end" => (json!("#minecraft:in_end"), Some("minecraft:the_end")),
+diff --git a/crates/horizon-client/src/game/modding/native_level_refs.rs b/crates/horizon-client/src/game/modding/native_level_refs.rs
+index 5b96312..e6adfb6 100644
+--- a/crates/horizon-client/src/game/modding/native_level_refs.rs
++++ b/crates/horizon-client/src/game/modding/native_level_refs.rs
+@@ -185,6 +185,34 @@ impl Game<'_> {
+             .map(|(structure, position)| mod_api::StructureSearchResult::new(structure, position))
+     }
+ 
++    /// Every structure start of `structure` in this level's resident chunks.
++    /// A pure read of loaded data: no generator search, so a wasm hook can run
++    /// it for a map's markers inside its tick budget.
++    pub(super) fn level_loaded_structure_starts(
++        &self,
++        level: LevelRef,
++        structure: &str,
++    ) -> Option<Vec<[i32; 3]>> {
++        let world = self.native_level_world(level)?;
++        let names = self.structure_names(&normalized_selector(structure));
++        let mut starts = Vec::new();
++        for chunk in world.chunks.values() {
++            for start in &chunk.structure_starts {
++                if !names.iter().any(|name| name == &start.name) {
++                    continue;
++                }
++                let min = start.bounding_box.min;
++                let max = start.bounding_box.max;
++                starts.push([
++                    (min[0] + max[0]) / 2,
++                    (min[1] + max[1]) / 2,
++                    (min[2] + max[2]) / 2,
++                ]);
++            }
++        }
++        Some(starts)
++    }
++
+     /// `LevelReader.getBiome`: the noise cell selected by this level's BiomeManager zoom.
+     /// Unlike a generating server query, an absent selected column returns None.
+     fn native_read_biome(&self, level: LevelRef, pos: [i32; 3]) -> Option<String> {
 diff --git a/crates/horizon-client/src/game/native_hooks/shared.rs b/crates/horizon-client/src/game/native_hooks/shared.rs
 index f2d1f2d..59873ef 100644
 --- a/crates/horizon-client/src/game/native_hooks/shared.rs
@@ -1212,6 +1251,29 @@ index 60c910c..32bc05f 100644
  }
  
  fn deserialize_passenger_attachments<'de, D: serde::Deserializer<'de>>(
+diff --git a/crates/horizon-mod-vocab/src/host/levels.rs b/crates/horizon-mod-vocab/src/host/levels.rs
+index fc87374..3c4c7bd 100644
+--- a/crates/horizon-mod-vocab/src/host/levels.rs
++++ b/crates/horizon-mod-vocab/src/host/levels.rs
+@@ -61,6 +61,18 @@ pub trait LevelsBackend {
+         structure: &str,
+         parameters: StructureSearch,
+     ) -> Option<StructureSearchResult>;
++    /// Side: server.
++    /// Every structure start of `structure` in this level's resident chunks, as
++    /// the start chunk's block position. Unlike [`level_find_nearest_structure`]
++    /// it runs no generator search and loads nothing, so it fits a wasm hook's
++    /// tick budget; a map that marks nearby lairs uses it. None for a stale
++    /// level, a client, or a level that is not loaded.
++    #[access(WorldOnly)]
++    fn level_loaded_structure_starts(
++        &self,
++        level: LevelRef,
++        structure: &str,
++    ) -> Option<Vec<[i32; 3]>>;
+     /// Side: both.
+     /// `Level.getSkyDarken`: the sky-light reduction from dimension, time and weather.
+     /// Reads any loaded server level, including parked levels, or the current client level.
 diff --git a/crates/horizon-mod-vocab/src/world/dimension.rs b/crates/horizon-mod-vocab/src/world/dimension.rs
 index d73a1bc..d148616 100644
 --- a/crates/horizon-mod-vocab/src/world/dimension.rs
