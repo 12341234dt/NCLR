@@ -37,7 +37,7 @@ index cdf88c0..8fd7d63 100644
          self.touchpad
              .as_ref()
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 856650b..9ef8b78 100644
+index 856650b..3fa923c 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -5346,7 +5346,13 @@ impl Game<'_> {
@@ -48,7 +48,7 @@ index 856650b..9ef8b78 100644
 +        // A controller owns the screen: the on-screen touch controls (the
 +        // launcher's touchpad included) would sit under the pad's own cursor
 +        // and buttons, so they are drawn only when no controller is attached.
-+        if !self.hardware_input_attached()
++        if !self.ios_hardware_input
 +            && self.screen == Screen::Playing
 +            && (show_hud || self.ui.hide_gui && self.touch.settings.experimental_pixel_touch)
 +        {
@@ -60,14 +60,14 @@ index 856650b..9ef8b78 100644
              }
          }
 -        if !self.default_touch_ui_hidden() {
-+        if !self.hardware_input_attached() && !self.default_touch_ui_hidden() {
++        if !self.ios_hardware_input && !self.default_touch_ui_hidden() {
              self.draw_pixel_inventory_touch(&mut batch);
          }
          // A visible pointer and back button for touch menus: the finger drags
          // the cursor, a lift clicks where it sits, and the top-left ESC box
          // leaves an inventory or pause screen.
 -        if self.screen != Screen::Playing {
-+        if self.screen != Screen::Playing && !self.hardware_input_attached() {
++        if self.screen != Screen::Playing && !self.ios_hardware_input {
              let menu_inventory = matches!(self.screen, Screen::Inventory | Screen::Creative);
              if let Some(context) = self.touchpad_menu_context() {
                  self.touch.draw_touchpad(
@@ -96,7 +96,7 @@ index 856650b..9ef8b78 100644
 +            // the native arrow and the game's pointer). Touch always had it;
 +            // with a mouse it is drawn in every screen now, and the shell
 +            // hides the system pointer so only this one remains.
-+            if !self.hardware_input_attached()
++            if !self.ios_hardware_input
 +                && (!self.keyboard_mouse_mode() || self.gui_takes_touch())
 +            {
                  let (x, y) = self.cursor;
