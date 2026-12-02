@@ -1,0 +1,125 @@
+diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
+index 050e91c..1da1619 100644
+--- a/crates/horizon-client/src/entry.rs
++++ b/crates/horizon-client/src/entry.rs
+@@ -116,6 +116,66 @@ pub(crate) fn ios_hardware_mouse() -> bool {
+     IOS_HARDWARE_MOUSE.load(Ordering::SeqCst)
+ }
+ 
++/// The controller the shell reads from GameController: the same `PadState`
++/// the touch controls inject. `IOS_GAMEPAD_CONNECTED` says whether a pad is
++/// plugged in: an idle pad still injects its (empty) state every frame, so the
++/// engine never mistakes the gap between two presses for the touch controls and
++/// keeps reading buttons, triggers and their releases from the same device.
++#[cfg(target_os = "ios")]
++static IOS_GAMEPAD: std::sync::Mutex<(u32, [f32; 4], [f32; 2])> =
++    std::sync::Mutex::new((0, [0.0; 4], [0.0; 2]));
++
++#[cfg(target_os = "ios")]
++static IOS_GAMEPAD_CONNECTED: AtomicBool = AtomicBool::new(false);
++
++/// The family the shell detected (1 Xbox, 2 PlayStation, 3 Nintendo): the
++/// engine's glyphs, and a Nintendo pad's letters, come from it. 0 is unknown.
++#[cfg(target_os = "ios")]
++static IOS_GAMEPAD_STYLE: std::sync::atomic::AtomicU8 =
++    std::sync::atomic::AtomicU8::new(0);
++
++#[cfg(target_os = "ios")]
++pub fn set_ios_gamepad(buttons: u32, axes: [f32; 4], triggers: [f32; 2]) {
++    if let Ok(mut pad) = IOS_GAMEPAD.lock() {
++        *pad = (buttons, axes, triggers);
++    }
++}
++
++#[cfg(target_os = "ios")]
++pub fn set_ios_gamepad_connected(connected: bool) {
++    IOS_GAMEPAD_CONNECTED.store(connected, Ordering::SeqCst);
++}
++
++#[cfg(target_os = "ios")]
++pub fn set_ios_gamepad_style(style: u8) {
++    IOS_GAMEPAD_STYLE.store(style, Ordering::SeqCst);
++}
++
++#[cfg(target_os = "ios")]
++pub fn ios_gamepad_style() -> horizon_client_input::gamepad::GlyphStyle {
++    use horizon_client_input::gamepad::GlyphStyle;
++    match IOS_GAMEPAD_STYLE.load(Ordering::SeqCst) {
++        1 => GlyphStyle::Xbox,
++        2 => GlyphStyle::PlayStation,
++        3 => GlyphStyle::Nintendo,
++        _ => GlyphStyle::Auto,
++    }
++}
++
++#[cfg(target_os = "ios")]
++pub fn ios_gamepad() -> Option<horizon_client_input::gamepad::PadState> {
++    if !IOS_GAMEPAD_CONNECTED.load(Ordering::SeqCst) {
++        return None;
++    }
++    let (buttons, axes, triggers) = *IOS_GAMEPAD.lock().ok()?;
++    Some(horizon_client_input::gamepad::PadState {
++        buttons,
++        left: [axes[0], axes[1]],
++        right: [axes[2], axes[3]],
++        triggers,
++    })
++}
++
+ #[cfg(target_os = "ios")]
+ static IOS_POINTER_HIDDEN: AtomicBool = AtomicBool::new(false);
+ 
+diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
+index 9289a31..a47cc40 100644
+--- a/crates/horizon-client/src/game/interface/pad/mod.rs
++++ b/crates/horizon-client/src/game/interface/pad/mod.rs
+@@ -291,6 +291,16 @@ impl Pads {
+         self.touch_input = state != PadState::default();
+         self.injected = state;
+     }
++    /// A real controller the shell read through GameController. Unlike the
++    /// touch controls this is a pad: menus get its cursor and its held attack,
++    /// and the touch paths that clear a virtual pad must leave it alone.
++    pub(super) fn inject_controller_state(&mut self, state: PadState) {
++        self.touch_input = false;
++        self.injected = state;
++        if state != PadState::default() {
++            self.in_use = true;
++        }
++    }
+     /// A replay's pad button, in place of `pad`'s line.
+     pub(super) fn inject_button(&mut self, button: Button, down: bool) {
+         self.injected.set(button, down);
+@@ -385,6 +395,14 @@ impl Game<'_> {
+ 
+     /// Once per loop iteration: read the pads and act on button changes.
+     pub(super) fn poll_pads(&mut self, event_loop: &dyn EventLoopCtl) {
++        // GameController has no gilrs device behind it, so the shell reports
++        // the pad's family itself: glyphs (and a Nintendo pad's letters, which
++        // decode the face buttons by name rather than place) read it below,
++        // before the hardware state is translated.
++        #[cfg(target_os = "ios")]
++        {
++            self.pad.style = crate::entry::ios_gamepad_style();
++        }
+         self.pad.virtual_input = self.pad.injected != PadState::default();
+         let context = self.pad_context();
+         if let Some(old) = self.pad.context.filter(|old| *old != context) {
+diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
+index bc24b83..9633b62 100644
+--- a/crates/horizon-client/src/game/runtime/window_handler.rs
++++ b/crates/horizon-client/src/game/runtime/window_handler.rs
+@@ -355,6 +355,13 @@ impl Game<'_> {
+             self.clear_pixel_touch();
+             self.pad.inject_state(Default::default());
+         }
++        // GameController has no gilrs device behind it: the shell reports the
++        // pad's state every frame, idle included, so the engine reads buttons,
++        // triggers and their releases from the same device.
++        #[cfg(target_os = "ios")]
++        if let Some(controller) = crate::entry::ios_gamepad() {
++            self.pad.inject_controller_state(controller);
++        }
+         let attack_clicked = self.apply_touch_key_events();
+         self.apply_touch_attack(touch_attack, attack_clicked);
+         horizon_client::spans::time("pads", || self.poll_pads(event_loop));

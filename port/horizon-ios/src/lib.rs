@@ -149,9 +149,9 @@ pub extern "C" fn horizon_ios_gamepad(
     lt: f32,
     rt: f32,
 ) {
-    // 适配 keeps the touch line's engine overlay: it has no controller/virtual
-    // mouse hook yet, so these ABI calls stay inert until that overlay is
-    // rebased (the shell side is already here).
+    #[cfg(target_os = "ios")]
+    horizon_client::entry::set_ios_gamepad(buttons, [lx, ly, rx, ry], [lt, rt]);
+    #[cfg(not(target_os = "ios"))]
     let _ = (buttons, lx, ly, rx, ry, lt, rt);
 }
 
@@ -161,6 +161,9 @@ pub extern "C" fn horizon_ios_gamepad(
 /// two presses.
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_gamepad_connected(connected: i32) {
+    #[cfg(target_os = "ios")]
+    horizon_client::entry::set_ios_gamepad_connected(connected != 0);
+    #[cfg(not(target_os = "ios"))]
     let _ = connected;
 }
 
@@ -169,6 +172,9 @@ pub extern "C" fn horizon_ios_gamepad_connected(connected: i32) {
 /// face buttons are read by their printed letters.
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_gamepad_style(style: i32) {
+    #[cfg(target_os = "ios")]
+    horizon_client::entry::set_ios_gamepad_style(style.clamp(0, 3) as u8);
+    #[cfg(not(target_os = "ios"))]
     let _ = style;
 }
 
