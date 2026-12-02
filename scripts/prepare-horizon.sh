@@ -94,6 +94,7 @@ touch_patches=(
     touchpad-sprint
     touchpad-esc-art
     touchpad-chat-scene
+    touchpad-attack-indicator
     wasm-memory
 )
 removed_touch_patches=()
