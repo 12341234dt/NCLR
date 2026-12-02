@@ -1,11 +1,128 @@
+diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
+index 0c8c7cd..c0e58a1 100644
+--- a/crates/horizon-client-render/src/touch.rs
++++ b/crates/horizon-client-render/src/touch.rs
+@@ -69,6 +69,8 @@ enum Role {
+     SprintTap,
+     /// Holds touchpad sprint until this finger lifts.
+     SprintHold,
++    /// Holds the sneak key (the launcher's 长按 mode) until this finger lifts.
++    SneakHold,
+     /// Holds the shield up.
+     Shield,
+     /// One of a boat's independent paddle controls.
+@@ -520,6 +522,7 @@ impl TouchControls {
+                 self.touchpad_sprint_toggle = Some(self.touchpad_sprint_toggle != Some(true));
+             }
+             Role::Extra(index) => self.extra_release(index),
++            Role::SneakHold => self.key_events.push(("SneakHold".to_owned(), false)),
+             Role::PixelSneakTap { start, since, valid } => {
+                 let now = Instant::now();
+                 let completed = valid
+@@ -564,6 +567,7 @@ impl TouchControls {
+         match self.fingers.remove(&id) {
+             Some((Role::Move(_), _)) => self.touchpad_sprint_toggle = None,
+             Some((Role::Extra(index), _)) => self.extra_release(index),
++            Some((Role::SneakHold, _)) => self.key_events.push(("SneakHold".to_owned(), false)),
+             Some((Role::PixelSneakTap { .. }, _)) => self.last_sneak_tap = None,
+             _ => {}
+         }
+@@ -628,6 +632,36 @@ impl TouchControls {
+         let swipe_through = control.is_some_and(|c| {
+             c != Control::Move && self.settings.swipe_buttons.contains(&(c as usize))
+         });
++        // The launcher's touchpad sneak key: 长按 holds the sneak key down,
++        // 切换 latches it on a double tap (the D-pad's double-tap window).
++        if control == Some(Control::Sneak)
++            && let Some(mode) = self.touchpad_sneak_mode()
++        {
++            match mode {
++                touchpad::SneakMode::Hold => {
++                    self.key_events.push(("SneakHold".to_owned(), true));
++                    self.fingers.insert(id, (Role::SneakHold, point));
++                }
++                touchpad::SneakMode::Toggle => {
++                    let now = Instant::now();
++                    if self
++                        .last_sneak_tap
++                        .take()
++                        .is_some_and(|tap| now.duration_since(tap) < DOUBLE_TAP)
++                    {
++                        self.fingers
++                            .insert(id, (Role::Button(Button::RightStick), point));
++                    } else {
++                        self.last_sneak_tap = Some(now);
++                        self.fingers.insert(id, (Role::Ignore, point));
++                    }
++                }
++            }
++            if swipe_through {
++                self.swipe_fingers.insert(id);
++            }
++            return;
++        }
+         if self.settings.experimental_pixel_touch && self.settings.dpad()
+             && control == Some(Control::Sneak)
+             && !self.vertical_movement
 diff --git a/crates/horizon-client-render/src/touch/touchpad.rs b/crates/horizon-client-render/src/touch/touchpad.rs
-index cdf88c0..8fd7d63 100644
+index cdf88c0..b50f6ff 100644
 --- a/crates/horizon-client-render/src/touch/touchpad.rs
 +++ b/crates/horizon-client-render/src/touch/touchpad.rs
-@@ -485,6 +485,19 @@ impl Profile {
+@@ -103,6 +103,16 @@ enum Trigger {
+     Repeat,
+ }
+ 
++/// How the touchpad's sneak key acts: held while the finger is down, or
++/// latched by a double tap (the launcher's 潜行 mode row).
++#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
++#[serde(rename_all = "lowercase")]
++pub enum SneakMode {
++    #[default]
++    Hold,
++    Toggle,
++}
++
+ #[derive(Clone, Copy, Debug, Default, Deserialize)]
+ #[serde(rename_all = "lowercase")]
+ enum Movement {
+@@ -205,6 +215,8 @@ struct Record {
+     swipe: bool,
+     #[serde(default, rename = "showInKeyboardMouseMode")]
+     show_in_keyboard_mouse_mode: bool,
++    #[serde(default, rename = "sneakMode")]
++    sneak_mode: Option<SneakMode>,
+ }
+ 
+ struct Builtin {
+@@ -227,6 +239,7 @@ struct Button {
+ struct Layout {
+     builtins: BTreeMap<usize, Builtin>,
+     custom: Vec<Button>,
++    sneak_mode: SneakMode,
+ }
+ 
+ impl Layout {
+@@ -240,6 +253,11 @@ impl Layout {
+             if !record.geometry.valid() {
+                 continue;
+             }
++            if record.id == "sneak"
++                && let Some(mode) = record.sneak_mode
++            {
++                layout.sneak_mode = mode;
++            }
+             let builtin = (context == Context::World)
+                 .then(|| Control::from_launcher_id(&record.id))
+                 .flatten()
+@@ -485,6 +503,24 @@ impl Profile {
          &self.layouts[context as usize]
      }
  
++    /// How this context's sneak key acts (hold or double-tap toggle).
++    pub fn sneak_mode(&self, context: Context) -> SneakMode {
++        self.layout(context).sneak_mode
++    }
++
 +    /// Whether this context's layout carries its own Escape row. When it does
 +    /// not, the game draws the stock back button for touch menus so a player
 +    /// cannot be trapped in the inventory.
@@ -22,10 +139,17 @@ index cdf88c0..8fd7d63 100644
      fn sensitivity(&self) -> f32 {
          self.sensitivity
      }
-@@ -787,6 +800,13 @@ impl TouchControls {
+@@ -787,6 +823,20 @@ impl TouchControls {
          self.touchpad.is_some()
      }
  
++    /// The active touchpad's sneak key mode; none when no layout is loaded.
++    pub fn touchpad_sneak_mode(&self) -> Option<SneakMode> {
++        self.touchpad
++            .as_ref()
++            .map(|profile| profile.sneak_mode(Context::World))
++    }
++
 +    /// Whether the active touchpad layout for `context` has its own Escape row.
 +    pub fn touchpad_has_escape(&self, context: Context) -> bool {
 +        self.touchpad
@@ -126,6 +250,30 @@ index 856650b..6186dab 100644
                  let (x, y) = self.cursor;
                  batch.fill(&self.gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
                  batch.fill(&self.gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));
+diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
+index d63a372..c2fc1b2 100644
+--- a/crates/horizon-client/src/game/interface/pointer_capture.rs
++++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
+@@ -268,6 +268,19 @@ impl Game<'_> {
+         use horizon_client::keybinds::{key_code, mouse_button};
+         let mut attack_clicked = false;
+         for (label, down) in self.touch.key_events() {
++            if label == "SneakHold" {
++                // The touchpad's 长按 sneak key: hold the sneak mapping while
++                // the finger is down (the pad's own sneak toggles instead).
++                use horizon_client_input::held::Source;
++                let _ = self.mapped_key(
++                    KeyCode::ShiftLeft,
++                    down,
++                    false,
++                    KeyCode::ShiftLeft,
++                    Source::Pad,
++                );
++                continue;
++            }
+             let mouse = match label.as_str() {
+                 "MouseLeft" => {
+                     attack_clicked |= down;
 diff --git a/crates/horizon-client/src/title.rs b/crates/horizon-client/src/title.rs
 index 467cafd..7a5a91d 100644
 --- a/crates/horizon-client/src/title.rs
