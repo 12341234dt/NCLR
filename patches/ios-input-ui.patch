@@ -1,5 +1,5 @@
 diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
-index 0c8c7cd..c0e58a1 100644
+index 0c8c7cd..7d2b25a 100644
 --- a/crates/horizon-client-render/src/touch.rs
 +++ b/crates/horizon-client-render/src/touch.rs
 @@ -69,6 +69,8 @@ enum Role {
@@ -64,6 +64,15 @@ index 0c8c7cd..c0e58a1 100644
          if self.settings.experimental_pixel_touch && self.settings.dpad()
              && control == Some(Control::Sneak)
              && !self.vertical_movement
+@@ -994,6 +1028,8 @@ impl TouchControls {
+                     }
+                 }
+                 Role::Paddle(_) => {},
++                // The key path drives the hold, not the pad.
++                Role::SneakHold => {},
+                 Role::Button(Button::LeftTrigger) | Role::Shield => state.triggers[0] = 1.0,
+                 Role::Button(Button::RightTrigger) => state.triggers[1] = 1.0,
+                 Role::Button(b) => state.set(*b, true),
 diff --git a/crates/horizon-client-render/src/touch/touchpad.rs b/crates/horizon-client-render/src/touch/touchpad.rs
 index cdf88c0..b50f6ff 100644
 --- a/crates/horizon-client-render/src/touch/touchpad.rs
