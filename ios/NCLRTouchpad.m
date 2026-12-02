@@ -212,6 +212,10 @@ static NCLRTouchpadRecord *NCLRTouchpadNormalizeRecord(NSString *scene, id value
     if ([identifier isEqualToString:@"sprint"] && [@[@"hold", @"tap"] containsObject:trigger ?: @""]) {
         record[@"trigger"] = trigger;
     }
+    NSString *sneakMode = NCLRTouchpadString(input[@"sneakMode"]);
+    if ([identifier isEqualToString:@"sneak"] && [@[@"hold", @"toggle"] containsObject:sneakMode ?: @""]) {
+        record[@"sneakMode"] = sneakMode;
+    }
     if (key) {
         record[@"key"] = key;
         if (keys.count) record[@"keys"] = keys;
@@ -1703,6 +1707,14 @@ static NSString *NCLRTouchpadKeysTitle(NSArray<NSString *> *keys) {
             [self label:@"触发模式" style:UIFontTextStyleFootnote], trigger
         ] spacing:3]];
     }
+    if ([record[@"id"] isEqualToString:@"sneak"]) {
+        UISegmentedControl *mode = [self segments:@[@"长按", @"切换"] label:@"潜行触发方式"
+                                           action:@selector(sneakModeChanged:)];
+        mode.selectedSegmentIndex = [record[@"sneakMode"] isEqualToString:@"toggle"] ? 1 : 0;
+        [self.inspector addArrangedSubview:[self column:@[
+            [self label:@"潜行模式" style:UIFontTextStyleFootnote], mode
+        ] spacing:3]];
+    }
     if (record[@"key"]) {
         NSString *keyTitle = NCLRTouchpadKeysTitle(record[@"keys"] ?: @[record[@"key"]]);
         UIButton *key = [self button:keyTitle action:@selector(chooseKeyValue) primary:NO];
@@ -1912,6 +1924,13 @@ static NSString *NCLRTouchpadKeysTitle(NSArray<NSString *> *keys) {
     NSMutableDictionary *record = [[self selectedRecord] mutableCopy];
     if (![record[@"id"] isEqualToString:@"sprint"]) return;
     record[@"trigger"] = sender.selectedSegmentIndex == 0 ? @"hold" : @"tap";
+    [self updateRecord:record];
+}
+
+- (void)sneakModeChanged:(UISegmentedControl *)sender {
+    NSMutableDictionary *record = [[self selectedRecord] mutableCopy];
+    if (![record[@"id"] isEqualToString:@"sneak"]) return;
+    record[@"sneakMode"] = sender.selectedSegmentIndex == 0 ? @"hold" : @"toggle";
     [self updateRecord:record];
 }
 
