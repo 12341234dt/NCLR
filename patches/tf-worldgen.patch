@@ -1967,11 +1967,11 @@ index ae37327..afa841d 100644
  use processor::ProcessorList;
 diff --git a/crates/horizon-world/src/worldgen/structure/tf_landmarks.rs b/crates/horizon-world/src/worldgen/structure/tf_landmarks.rs
 new file mode 100644
-index 0000000..9cc07be
+index 0000000..95cf8c2
 --- /dev/null
 +++ b/crates/horizon-world/src/worldgen/structure/tf_landmarks.rs
-@@ -0,0 +1,293 @@
-+//! NclRf private train: Twilight Forest landmark structures placed from the
+@@ -0,0 +1,295 @@
++﻿//! NclRf private train: Twilight Forest landmark structures placed from the
 +//! port's carried structure templates.
 +//!
 +//! Content mods cannot register a `StructureType` in code, and the engine's
@@ -2146,7 +2146,9 @@ index 0000000..9cc07be
 +        let x = chunk.x * 16 + 8;
 +        let z = chunk.z * 16 + 8;
 +        let min_y = context.generator_min_y();
-+        let column = context.base_column(x, z, HeightmapType::WorldSurfaceWg);
++        // Ignore the forest canopy: a landmark sits on the ground under the
++        // trees, as the original mod places its hill and tree templates.
++        let column = context.base_column(x, z, HeightmapType::MotionBlockingNoLeaves);
 +        let mut y = min_y;
 +        for (index, occupied) in column.iter().enumerate() {
 +            if *occupied {
