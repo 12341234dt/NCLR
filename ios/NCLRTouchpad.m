@@ -1862,9 +1862,11 @@ static NSString *NCLRTouchpadKeysTitle(NSArray<NSString *> *keys) {
 
 - (void)addButton {
     NSString *identifier = [@"custom-" stringByAppendingString:NSUUID.UUID.UUIDString.lowercaseString];
+    // A key the player places is meant to be seen: it stays visible with a
+    // keyboard or mouse attached unless the player turns that off.
     [self updateRecord:@{@"id": identifier, @"x": @0.5, @"y": @0.5, @"width": @0.16,
                          @"height": @0.12, @"key": @"Space", @"trigger": @"hold", @"swipe": @NO,
-                         @"opacity": @1.0}];
+                         @"showInKeyboardMouseMode": @YES, @"opacity": @1.0}];
     [self selectIdentifier:identifier];
 }
 
