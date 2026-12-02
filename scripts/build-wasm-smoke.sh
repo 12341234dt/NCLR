@@ -42,7 +42,11 @@ path.write_text(path.read_text().replace(
 ))
 PY
 
-(cd "$STAGE" && CARGO_NET_OFFLINE=true "$TOOL" horizon-mod build --wasm)
+# The shipped standard library is a path dependency (the staged checkout), so
+# the network can only supply the fixture's own registry crates: keeping the
+# build offline made a cold CI runner fail on a missing `anyhow` cache entry
+# before the link check ever ran.
+(cd "$STAGE" && "$TOOL" horizon-mod build --wasm)
 cp "$STAGE/target/horizon-mod/wasm_smoke.hmod" "$OUTPUT"
 
 python3 - "$STAGE/horizon-mod.toml" "$PROJECT/horizon-mod.toml" <<'PY'
