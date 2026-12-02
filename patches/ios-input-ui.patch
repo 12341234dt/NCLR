@@ -37,37 +37,43 @@ index cdf88c0..8fd7d63 100644
          self.touchpad
              .as_ref()
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 856650b..3fa923c 100644
+index 856650b..b6da552 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
-@@ -5346,7 +5346,13 @@ impl Game<'_> {
+@@ -5346,7 +5346,19 @@ impl Game<'_> {
          if show_hud {
              self.draw_pad_guide(&mut batch, guide_from);
          }
 -        if self.screen == Screen::Playing && (show_hud || self.ui.hide_gui && self.touch.settings.experimental_pixel_touch) {
++        // The shell reports a controller through the iOS entry point; other
++        // platforms have no such flag here.
++        #[cfg(target_os = "ios")]
++        let controller_owns_ui = crate::entry::ios_hardware_input();
++        #[cfg(not(target_os = "ios"))]
++        let controller_owns_ui = false;
 +        // A controller owns the screen: the on-screen touch controls (the
 +        // launcher's touchpad included) would sit under the pad's own cursor
 +        // and buttons, so they are drawn only when no controller is attached.
-+        if !self.ios_hardware_input
++        if !controller_owns_ui
 +            && self.screen == Screen::Playing
 +            && (show_hud || self.ui.hide_gui && self.touch.settings.experimental_pixel_touch)
 +        {
              self.touch.viewport(batch.width as u32, batch.height as u32);
              if !self.default_touch_ui_hidden() || self.touch.has_touchpad() {
                  self.touch.draw(&mut batch, &self.gui.atlas);
-@@ -5359,19 +5365,25 @@ impl Game<'_> {
+@@ -5359,19 +5371,25 @@ impl Game<'_> {
                  );
              }
          }
 -        if !self.default_touch_ui_hidden() {
-+        if !self.ios_hardware_input && !self.default_touch_ui_hidden() {
++        if !controller_owns_ui && !self.default_touch_ui_hidden() {
              self.draw_pixel_inventory_touch(&mut batch);
          }
          // A visible pointer and back button for touch menus: the finger drags
          // the cursor, a lift clicks where it sits, and the top-left ESC box
          // leaves an inventory or pause screen.
 -        if self.screen != Screen::Playing {
-+        if self.screen != Screen::Playing && !self.ios_hardware_input {
++        if self.screen != Screen::Playing && !controller_owns_ui {
              let menu_inventory = matches!(self.screen, Screen::Inventory | Screen::Creative);
              if let Some(context) = self.touchpad_menu_context() {
                  self.touch.draw_touchpad(
@@ -83,7 +89,7 @@ index 856650b..3fa923c 100644
              } else if !self.default_touch_ui_hidden() {
                  self.touch.draw_menu_escape(&mut batch, &self.gui.atlas, menu_inventory);
                  let menu_screen = match self.screen {
-@@ -5383,9 +5395,15 @@ impl Game<'_> {
+@@ -5383,9 +5401,15 @@ impl Game<'_> {
                      self.touch.draw_menu(&mut batch, &self.gui.atlas, menu_screen);
                  }
              }
@@ -96,7 +102,7 @@ index 856650b..3fa923c 100644
 +            // the native arrow and the game's pointer). Touch always had it;
 +            // with a mouse it is drawn in every screen now, and the shell
 +            // hides the system pointer so only this one remains.
-+            if !self.ios_hardware_input
++            if !controller_owns_ui
 +                && (!self.keyboard_mouse_mode() || self.gui_takes_touch())
 +            {
                  let (x, y) = self.cursor;
