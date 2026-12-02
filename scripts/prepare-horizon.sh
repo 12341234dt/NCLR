@@ -97,6 +97,7 @@ touch_patches=(
     wasm-memory
     ios-gamepad
     ios-input-ui
+    ios-attack-indicator
 )
 removed_touch_patches=()
 restore_touch_overlay() {
