@@ -96,7 +96,6 @@ touch_patches=(
     touchpad-chat-scene
     wasm-memory
     ios-gamepad
-    ios-hold-attack
 )
 removed_touch_patches=()
 restore_touch_overlay() {
