@@ -1,4 +1,4 @@
-//! C ABI used by the iOS UIKit shell.
+﻿//! C ABI used by the iOS UIKit shell.
 //!
 //! This first milestone only reports what was compiled and linked. The game
 //! entry point will replace it once the client library builds for iOS.
@@ -80,6 +80,96 @@ pub extern "C" fn horizon_ios_hardware_mouse_scroll(dx: f64, dy: f64) {
     winit::platform::ios::send_hardware_mouse_scroll(dx, dy);
     #[cfg(not(target_os = "ios"))]
     let _ = (dx, dy);
+}
+
+/// Committed text from the shell's IME view. The game sees the same
+/// `WindowEvent::Ime(Commit)` a desktop input method sends, so the text lands
+/// in the focused box through `ime_commit` (dialog fields and Chinese both).
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_text_commit(value: *const c_char) {
+    #[cfg(target_os = "ios")]
+    if let Some(value) = text(value) {
+        winit::platform::ios::send_ime_commit(&value);
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = value;
+}
+
+/// Hands the text-input view to the UIKit shell. While these hooks are
+/// installed, `set_ime_allowed` shows the shell's IME-capable view (a real
+/// UITextView, so a Chinese keyboard can compose) instead of winit's plain
+/// key-input view.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_set_text_input_hooks(
+    begin: Option<extern "C" fn()>,
+    end: Option<extern "C" fn()>,
+) {
+    #[cfg(target_os = "ios")]
+    winit::platform::ios::set_ime_hooks(begin, end);
+    #[cfg(not(target_os = "ios"))]
+    let _ = (begin, end);
+}
+
+/// The shell's GameController state: the same `PadState` the touch controls
+/// inject, so a controller drives the engine's existing pad handling.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_gamepad(
+    buttons: u32,
+    lx: f32,
+    ly: f32,
+    rx: f32,
+    ry: f32,
+    lt: f32,
+    rt: f32,
+) {
+    #[cfg(target_os = "ios")]
+    horizon_client::entry::set_ios_gamepad(buttons, [lx, ly, rx, ry], [lt, rt]);
+    #[cfg(not(target_os = "ios"))]
+    let _ = (buttons, lx, ly, rx, ry, lt, rt);
+}
+
+/// Whether the shell currently has a controller attached. A connected pad
+/// keeps injecting its state (idle included), so the engine reads releases
+/// from the same device instead of falling back to the touch controls between
+/// two presses.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_gamepad_connected(connected: i32) {
+    #[cfg(target_os = "ios")]
+    horizon_client::entry::set_ios_gamepad_connected(connected != 0);
+    #[cfg(not(target_os = "ios"))]
+    let _ = connected;
+}
+
+/// The controller family the shell detected: 0 unknown, 1 Xbox, 2 PlayStation,
+/// 3 Nintendo. These choose the glyphs and, for a Nintendo pad, whether its
+/// face buttons are read by their printed letters.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_gamepad_style(style: i32) {
+    #[cfg(target_os = "ios")]
+    horizon_client::entry::set_ios_gamepad_style(style.clamp(0, 3) as u8);
+    #[cfg(not(target_os = "ios"))]
+    let _ = style;
+}
+
+/// The shell's virtual-mouse drag is active: one finger is turning the view.
+/// The touch layer leaves that finger's look to the shell's own motion.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_set_virtual_mouse(active: i32) {
+    #[cfg(target_os = "ios")]
+    horizon_client::entry::set_ios_virtual_mouse(active != 0);
+    #[cfg(not(target_os = "ios"))]
+    let _ = active;
+}
+
+/// A touch from the shell's window-level forwarder: id, phase (0 started,
+/// 1 moved, 2 ended, 3 cancelled) and physical pixels. Used when iOS 17/18
+/// does not deliver touches to winit's view itself.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_touch(id: u64, phase: i32, x: f64, y: f64) {
+    #[cfg(target_os = "ios")]
+    winit::platform::ios::send_touch(id, phase.clamp(0, 3) as u8, x, y);
+    #[cfg(not(target_os = "ios"))]
+    let _ = (id, phase, x, y);
 }
 
 /// Returns a NUL-terminated UTF-8 diagnostics string owned by this library.

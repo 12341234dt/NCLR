@@ -1,0 +1,160 @@
+diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
+index b20da24..826d9c3 100644
+--- a/crates/horizon-client/src/entry.rs
++++ b/crates/horizon-client/src/entry.rs
+@@ -110,6 +110,87 @@ pub fn ios_pointer_hidden() -> bool {
+     IOS_POINTER_HIDDEN.load(Ordering::SeqCst)
+ }
+ 
++/// The shell's virtual-mouse drag is active: one finger is turning the view,
++/// so the touch layer must leave that finger's look to the drag instead of
++/// turning the camera a second time.
++#[cfg(target_os = "ios")]
++static IOS_VIRTUAL_MOUSE: AtomicBool = AtomicBool::new(false);
++
++#[cfg(target_os = "ios")]
++pub fn set_ios_virtual_mouse(active: bool) {
++    IOS_VIRTUAL_MOUSE.store(active, Ordering::SeqCst);
++}
++
++#[cfg(target_os = "ios")]
++pub fn ios_virtual_mouse() -> bool {
++    IOS_VIRTUAL_MOUSE.load(Ordering::SeqCst)
++}
++
++#[cfg(not(target_os = "ios"))]
++pub fn ios_virtual_mouse() -> bool {
++    false
++}
++
++/// The controller the shell reads from GameController: the same `PadState`
++/// the touch controls inject. `IOS_GAMEPAD_CONNECTED` says whether a pad is
++/// plugged in: an idle pad still injects its (empty) state every frame, so the
++/// engine never mistakes the gap between two presses for the touch controls and
++/// keeps reading buttons, triggers and their releases from the same device.
++#[cfg(target_os = "ios")]
++static IOS_GAMEPAD: std::sync::Mutex<(u32, [f32; 4], [f32; 2])> =
++    std::sync::Mutex::new((0, [0.0; 4], [0.0; 2]));
++
++#[cfg(target_os = "ios")]
++static IOS_GAMEPAD_CONNECTED: AtomicBool = AtomicBool::new(false);
++
++/// The family the shell detected (1 Xbox, 2 PlayStation, 3 Nintendo): the
++/// engine's glyphs come from it. 0 is unknown.
++#[cfg(target_os = "ios")]
++static IOS_GAMEPAD_STYLE: std::sync::atomic::AtomicU8 =
++    std::sync::atomic::AtomicU8::new(0);
++
++#[cfg(target_os = "ios")]
++pub fn set_ios_gamepad(buttons: u32, axes: [f32; 4], triggers: [f32; 2]) {
++    if let Ok(mut pad) = IOS_GAMEPAD.lock() {
++        *pad = (buttons, axes, triggers);
++    }
++}
++
++#[cfg(target_os = "ios")]
++pub fn set_ios_gamepad_connected(connected: bool) {
++    IOS_GAMEPAD_CONNECTED.store(connected, Ordering::SeqCst);
++}
++
++#[cfg(target_os = "ios")]
++pub fn set_ios_gamepad_style(style: u8) {
++    IOS_GAMEPAD_STYLE.store(style, Ordering::SeqCst);
++}
++
++#[cfg(target_os = "ios")]
++pub fn ios_gamepad_style() -> horizon_client_input::gamepad::GlyphStyle {
++    use horizon_client_input::gamepad::GlyphStyle;
++    match IOS_GAMEPAD_STYLE.load(Ordering::SeqCst) {
++        1 => GlyphStyle::Xbox,
++        2 => GlyphStyle::PlayStation,
++        3 => GlyphStyle::Nintendo,
++        _ => GlyphStyle::Auto,
++    }
++}
++
++#[cfg(target_os = "ios")]
++pub fn ios_gamepad() -> Option<horizon_client_input::gamepad::PadState> {
++    if !IOS_GAMEPAD_CONNECTED.load(Ordering::SeqCst) {
++        return None;
++    }
++    let (buttons, axes, triggers) = *IOS_GAMEPAD.lock().ok()?;
++    Some(horizon_client_input::gamepad::PadState {
++        buttons,
++        left: [axes[0], axes[1]],
++        right: [axes[2], axes[3]],
++        triggers,
++    })
++}
++
+ /// iOS startup: the app has no command line, so the shell supplies the resource
+ /// directory and the writable game directory. The synthetic command line is
+ /// accepted by the same parser the desktop executable uses.
+diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
+index 9289a31..14d593c 100644
+--- a/crates/horizon-client/src/game/interface/pad/mod.rs
++++ b/crates/horizon-client/src/game/interface/pad/mod.rs
+@@ -291,6 +291,12 @@ impl Pads {
+         self.touch_input = state != PadState::default();
+         self.injected = state;
+     }
++    /// The shell's GameController state: a real controller, not the touch
++    /// layer, so it must not switch the UI to the on-screen controls' mode.
++    #[cfg(target_os = "ios")]
++    pub(super) fn inject_controller_state(&mut self, state: PadState) {
++        self.injected = state;
++    }
+     /// A replay's pad button, in place of `pad`'s line.
+     pub(super) fn inject_button(&mut self, button: Button, down: bool) {
+         self.injected.set(button, down);
+diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
+index b6c4cc0..f7eb7f2 100644
+--- a/crates/horizon-client/src/game/interface/pointer_capture.rs
++++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
+@@ -65,11 +65,16 @@ impl Game<'_> {
+     pub(super) fn apply_mouse_look(&mut self) {
+         let mut look = self.look_options();
+         let time = self.started.elapsed().as_secs_f64();
+-        let pointer = self.captured || self.agent_pointer;
++        let pointer = self.captured
++            || self.agent_pointer
++            || (cfg!(target_os = "ios") && crate::entry::ios_virtual_mouse());
+         let grabbed = pointer
+             && self.screen == Screen::Playing
+             && (self.player.is_some() || self.studio.flying());
+-        let active = self.focused || self.agent_pointer;
++        // iOS's one game window can be visible and receiving input before
++        // UIKit reports it as key (17/18), and the shell's mouse/virtual-mouse
++        // path already delivered the motion; do not drop it on the focus flag.
++        let active = self.focused || self.agent_pointer || cfg!(target_os = "ios");
+         if active
+             && grabbed
+             && mod_api::__private::listened(mod_api::HookId::CalculatePlayerTurn)
+diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
+index bc24b83..fdeb1a2 100644
+--- a/crates/horizon-client/src/game/runtime/window_handler.rs
++++ b/crates/horizon-client/src/game/runtime/window_handler.rs
+@@ -357,6 +357,11 @@ impl Game<'_> {
+         }
+         let attack_clicked = self.apply_touch_key_events();
+         self.apply_touch_attack(touch_attack, attack_clicked);
++        // The shell's GameController state is a real pad, not the touch layer.
++        #[cfg(target_os = "ios")]
++        if let Some(controller) = crate::entry::ios_gamepad() {
++            self.pad.inject_controller_state(controller);
++        }
+         horizon_client::spans::time("pads", || self.poll_pads(event_loop));
+         self.reconcile_pixel_touch_use();
+         self.settle_after_run(event_loop);
+@@ -522,8 +527,9 @@ impl ApplicationHandler for Game<'_> {
+         if self.pending_save.is_none()
+             && !self.scripted_run()
+             && !self.unclaimed_window
+-            && self.captured
+-            && self.focused
++            && (self.captured
++                || (cfg!(target_os = "ios") && crate::entry::ios_virtual_mouse()))
++            && (self.focused || cfg!(target_os = "ios"))
+             && self.keyboard_mouse
+             && (!self.options.offscreen || self.split_window)
+             && self.screen == Screen::Playing

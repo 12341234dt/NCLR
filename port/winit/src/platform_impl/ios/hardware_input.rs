@@ -11,8 +11,8 @@ use super::app_state::{self, EventWrapper};
 use super::DEVICE_ID;
 use crate::dpi::PhysicalPosition;
 use crate::event::{
-    DeviceEvent, ElementState, Event, KeyEvent, Modifiers, MouseButton, MouseScrollDelta, TouchPhase,
-    WindowEvent,
+    DeviceEvent, ElementState, Event, Ime, KeyEvent, Modifiers, MouseButton, MouseScrollDelta,
+    Touch, TouchPhase, WindowEvent,
 };
 use crate::keyboard::{
     Key, KeyCode, KeyLocation, ModifiersState, NamedKey, PhysicalKey,
@@ -223,6 +223,38 @@ pub(crate) fn send_mouse_motion(dx: f64, dy: f64, x: f64, y: f64) {
     );
 }
 
+/// A touch the shell took over from winit's view: id, phase (0 started,
+/// 1 moved, 2 ended, 3 cancelled) and the position in physical pixels. The
+/// shell's window-level forwarder uses this when iOS 17/18 does not deliver
+/// touches to the winit view itself.
+pub(crate) fn send_touch(id: u64, phase: u8, x: f64, y: f64) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(window_id) = app_state::key_window_id() else {
+        return;
+    };
+    let phase = match phase {
+        0 => TouchPhase::Started,
+        1 => TouchPhase::Moved,
+        2 => TouchPhase::Ended,
+        _ => TouchPhase::Cancelled,
+    };
+    app_state::handle_nonuser_event(
+        mtm,
+        EventWrapper::StaticEvent(Event::WindowEvent {
+            window_id,
+            event: WindowEvent::Touch(Touch {
+                device_id: DEVICE_ID,
+                phase,
+                location: PhysicalPosition::new(x, y),
+                force: None,
+                id,
+            }),
+        }),
+    );
+}
+
 pub(crate) fn send_mouse_button(button: u8, pressed: bool) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
@@ -269,6 +301,27 @@ pub(crate) fn send_mouse_scroll(dx: f64, dy: f64) {
                 delta: MouseScrollDelta::LineDelta(dx as f32, dy as f32),
                 phase: TouchPhase::Moved,
             },
+        }),
+    );
+}
+
+/// Committed text from the shell's IME view: the same `WindowEvent::Ime` a
+/// desktop input method sends, so the game routes it through `ime_commit`.
+pub(crate) fn send_ime_commit(text: &str) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(window_id) = app_state::key_window_id() else {
+        return;
+    };
+    if text.is_empty() {
+        return;
+    }
+    app_state::handle_nonuser_event(
+        mtm,
+        EventWrapper::StaticEvent(Event::WindowEvent {
+            window_id,
+            event: WindowEvent::Ime(Ime::Commit(text.to_owned())),
         }),
     );
 }

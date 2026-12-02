@@ -84,6 +84,7 @@ TOUCH_REMOVED=false
 PIXEL_REMOVED=false
 TOUCHPAD_REMOVED=false
 TOUCHPAD_HARDWARE_REMOVED=false
+INPUT_REMOVED=false
 restore_touch_overlay() {
     if "$TOUCH_REMOVED"; then
         apply_horizon_patch "$ROOT/patches/mod-api-touch-input.patch"
@@ -97,11 +98,19 @@ restore_touch_overlay() {
     if "$TOUCHPAD_HARDWARE_REMOVED"; then
         apply_horizon_patch "$ROOT/patches/touchpad-hardware-mode.patch"
     fi
+    if "$INPUT_REMOVED"; then
+        apply_horizon_patch "$ROOT/patches/ios-l10-input.patch"
+    fi
 }
 trap restore_touch_overlay EXIT
 
-# The touch overlay changes lines introduced by ios-all.patch. Remove that
-# known overlay before checking the base patch, then reapply it below.
+# The touch overlay and the iOS input layer change lines introduced by
+# ios-all.patch. Remove those known overlays before checking the base patch,
+# then reapply them below.
+if apply_horizon_patch --reverse --check "$ROOT/patches/ios-l10-input.patch" 2>/dev/null; then
+    apply_horizon_patch --reverse "$ROOT/patches/ios-l10-input.patch"
+    INPUT_REMOVED=true
+fi
 if apply_horizon_patch --reverse --check "$ROOT/patches/touchpad-hardware-mode.patch" 2>/dev/null; then
     apply_horizon_patch --reverse "$ROOT/patches/touchpad-hardware-mode.patch"
     TOUCHPAD_HARDWARE_REMOVED=true
@@ -130,8 +139,10 @@ fi
 
 # The mod API's touch hook: a hook declaration, its entry point and the call in
 # the touch path. Optional mods may subscribe to it; the engine build does not
-# require any particular package to be present. Applied on top of the iOS patch.
-for patch in mod-api-touch-input pixel-touch-controls touchpad-layout touchpad-hardware-mode; do
+# require any particular package to be present. Applied on top of the iOS patch,
+# and the L10 input layer last: it adds the gamepad/virtual-mouse entry points
+# the iOS shell's ABI calls, against the touch overlay's own lines.
+for patch in mod-api-touch-input pixel-touch-controls touchpad-layout touchpad-hardware-mode ios-l10-input; do
     if apply_horizon_patch --check "$ROOT/patches/$patch.patch"; then
         apply_horizon_patch "$ROOT/patches/$patch.patch"
     elif apply_horizon_patch --reverse --check "$ROOT/patches/$patch.patch"; then
@@ -145,6 +156,7 @@ for patch in mod-api-touch-input pixel-touch-controls touchpad-layout touchpad-h
         pixel-touch-controls) PIXEL_REMOVED=false ;;
         touchpad-layout) TOUCHPAD_REMOVED=false ;;
         touchpad-hardware-mode) TOUCHPAD_HARDWARE_REMOVED=false ;;
+        ios-l10-input) INPUT_REMOVED=false ;;
     esac
 done
 
