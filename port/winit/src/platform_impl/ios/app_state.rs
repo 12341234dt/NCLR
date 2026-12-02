@@ -501,6 +501,20 @@ pub(crate) fn will_launch(mtm: MainThreadMarker, queued_handler: EventLoopHandle
     AppState::get_mut(mtm).will_launch_transition(queued_handler)
 }
 
+/// The engine's run ended (Quit Game): back to the state a first launch
+/// starts from, so the shell can start another run without relaunching the app.
+pub(crate) fn reset_after_run(mtm: MainThreadMarker) {
+    let mut this = AppState::get_mut(mtm);
+    this.waker.stop();
+    this.pending_gpu_redraws.clear();
+    this.control_flow = ControlFlow::Wait;
+    this.app_state = Some(AppStateImpl::NotLaunched {
+        queued_windows: Vec::new(),
+        queued_events: Vec::new(),
+        queued_gpu_redraws: HashSet::new(),
+    });
+}
+
 pub fn did_finish_launching(mtm: MainThreadMarker) {
     let mut this = AppState::get_mut(mtm);
     let windows = match this.state_mut() {

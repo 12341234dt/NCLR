@@ -271,6 +271,12 @@ pub fn send_hardware_mouse_motion(dx: f64, dy: f64, x: f64, y: f64) {
     crate::platform_impl::hardware_input::send_mouse_motion(dx, dy, x, y);
 }
 
+/// Sends a touch the shell's window-level forwarder took over: id, phase
+/// (0 started, 1 moved, 2 ended, 3 cancelled) and physical pixels.
+pub fn send_touch(id: u64, phase: u8, x: f64, y: f64) {
+    crate::platform_impl::hardware_input::send_touch(id, phase, x, y);
+}
+
 /// Sends an external mouse button (0 left, 1 right, 2 middle).
 pub fn send_hardware_mouse_button(button: u8, pressed: bool) {
     crate::platform_impl::hardware_input::send_mouse_button(button, pressed);
