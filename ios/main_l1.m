@@ -1465,7 +1465,12 @@ static BOOL NCLRNeedsTouchBridge(void) {
         [[NCLRTouchForwarder alloc] initWithTarget:nil action:nil];
     forwarder.gameView = game;
     forwarder.cancelsTouchesInView = YES;
-    forwarder.delaysTouchesBegan = NO;
+    // Delay the view's own copy until this recognizer fails, and it never
+    // fails: it enters Began on the first touch. Without the delay the winit
+    // view also got `touchesBegan` before the cancellation arrived, so one tap
+    // was delivered twice (the "连点" double tap on buttons and the hotbar).
+    forwarder.delaysTouchesBegan = YES;
+    forwarder.delaysTouchesEnded = NO;
     forwarder.delegate = forwarder;
     [window addGestureRecognizer:forwarder];
     self.touchForwarder = forwarder;
