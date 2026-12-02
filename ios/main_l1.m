@@ -1160,6 +1160,9 @@ static BOOL NCLRNeedsTouchBridge(void) {
 /// stay empty on iPhone, so after the first report `GCMouse.current` is
 /// trusted to keep the same mouse across pauses.
 @property (nonatomic, assign) BOOL sawMouseEvent;
+/// A mouse the system actually reports (listed, or it produced a report). The
+/// game draws its own cursor dot now, so this one hides the system pointer.
+@property (nonatomic, assign) BOOL realMouse;
 + (instancetype)shared;
 - (void)start;
 - (void)stop;
@@ -1545,6 +1548,7 @@ static BOOL NCLRNeedsTouchBridge(void) {
     // the system pointer.
     GCMouse *listedMouse = GCMouse.mice.firstObject;
     BOOL realMouse = listedMouse != nil || self.sawMouseEvent;
+    self.realMouse = realMouse;
     GCMouse *mouse = listedMouse ?: GCMouse.current;
     self.keyboardMissTicks = keyboard ? 0 : self.keyboardMissTicks + 1;
     self.mouseMissTicks = mouse ? 0 : self.mouseMissTicks + 1;
@@ -1849,11 +1853,11 @@ static void NCLRHideGameWindows(void) {
 
 - (void)syncSystemPointerHidden {
     UIView *view = [self pointerTargetView];
-    // Hiding the arrow does not need the lock: on iPhone iPadOS may never
-    // grant one, and a visible arrow beside the game's own cursor is exactly
-    // the two-cursor mismatch this avoids. But when the lock is not held the
-    // arrow must stay: it is the only pointer those devices report with.
-    NCLRSystemPointerHidden = self.lockDesired && (self.lockHeld || NCLRVirtualMouseMode);
+    // The game draws its own cursor dot in every screen now, so the system
+    // arrow is hidden whenever a real mouse is attached while the game runs:
+    // two pointers can only disagree about where a click lands. Without a
+    // mouse (touch, controller) there is no arrow to hide.
+    NCLRSystemPointerHidden = NCLRPointerLockWanted && (self.lockHeld || self.realMouse);
     [self ensureHoverForView:view];
     if (self.pointerHiding && self.pointerHidingView == view) {
         if (NCLRSystemPointerHidden != self.pointerHidden) {

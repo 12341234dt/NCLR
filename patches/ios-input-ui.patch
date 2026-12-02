@@ -1,0 +1,129 @@
+diff --git a/crates/horizon-client-render/src/touch/touchpad.rs b/crates/horizon-client-render/src/touch/touchpad.rs
+index cdf88c0..8fd7d63 100644
+--- a/crates/horizon-client-render/src/touch/touchpad.rs
++++ b/crates/horizon-client-render/src/touch/touchpad.rs
+@@ -485,6 +485,19 @@ impl Profile {
+         &self.layouts[context as usize]
+     }
+ 
++    /// Whether this context's layout carries its own Escape row. When it does
++    /// not, the game draws the stock back button for touch menus so a player
++    /// cannot be trapped in the inventory.
++    pub fn has_escape(&self, context: Context) -> bool {
++        self.layout(context).custom.iter().any(|button| match &button.binding {
++            Binding::Single(Input::Key(KeyCode::Escape)) => true,
++            Binding::Combo(keys) => keys
++                .iter()
++                .any(|input| matches!(input, Input::Key(KeyCode::Escape))),
++            _ => false,
++        })
++    }
++
+     fn sensitivity(&self) -> f32 {
+         self.sensitivity
+     }
+@@ -787,6 +800,13 @@ impl TouchControls {
+         self.touchpad.is_some()
+     }
+ 
++    /// Whether the active touchpad layout for `context` has its own Escape row.
++    pub fn touchpad_has_escape(&self, context: Context) -> bool {
++        self.touchpad
++            .as_ref()
++            .is_some_and(|profile| profile.has_escape(context))
++    }
++
+     pub(super) fn touchpad_sprint_is_hold(&self) -> bool {
+         self.touchpad
+             .as_ref()
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 856650b..9ef8b78 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -5346,7 +5346,13 @@ impl Game<'_> {
+         if show_hud {
+             self.draw_pad_guide(&mut batch, guide_from);
+         }
+-        if self.screen == Screen::Playing && (show_hud || self.ui.hide_gui && self.touch.settings.experimental_pixel_touch) {
++        // A controller owns the screen: the on-screen touch controls (the
++        // launcher's touchpad included) would sit under the pad's own cursor
++        // and buttons, so they are drawn only when no controller is attached.
++        if !self.hardware_input_attached()
++            && self.screen == Screen::Playing
++            && (show_hud || self.ui.hide_gui && self.touch.settings.experimental_pixel_touch)
++        {
+             self.touch.viewport(batch.width as u32, batch.height as u32);
+             if !self.default_touch_ui_hidden() || self.touch.has_touchpad() {
+                 self.touch.draw(&mut batch, &self.gui.atlas);
+@@ -5359,19 +5365,25 @@ impl Game<'_> {
+                 );
+             }
+         }
+-        if !self.default_touch_ui_hidden() {
++        if !self.hardware_input_attached() && !self.default_touch_ui_hidden() {
+             self.draw_pixel_inventory_touch(&mut batch);
+         }
+         // A visible pointer and back button for touch menus: the finger drags
+         // the cursor, a lift clicks where it sits, and the top-left ESC box
+         // leaves an inventory or pause screen.
+-        if self.screen != Screen::Playing {
++        if self.screen != Screen::Playing && !self.hardware_input_attached() {
+             let menu_inventory = matches!(self.screen, Screen::Inventory | Screen::Creative);
+             if let Some(context) = self.touchpad_menu_context() {
+                 self.touch.draw_touchpad(
+                     &mut batch, &self.gui.atlas, context,
+                     size[0].max(1) as f32 / size[1].max(1) as f32,
+                 );
++                // A launcher layout that carries no Escape row otherwise left
++                // the touch player inside the inventory with no way back: draw
++                // the stock back button on top of the touchpad.
++                if !self.touch.touchpad_has_escape(context) {
++                    self.touch.draw_menu_escape(&mut batch, &self.gui.atlas, menu_inventory);
++                }
+             } else if !self.default_touch_ui_hidden() {
+                 self.touch.draw_menu_escape(&mut batch, &self.gui.atlas, menu_inventory);
+                 let menu_screen = match self.screen {
+@@ -5383,9 +5395,15 @@ impl Game<'_> {
+                     self.touch.draw_menu(&mut batch, &self.gui.atlas, menu_screen);
+                 }
+             }
+-            // A hardware mouse draws the system pointer itself: the game's own
+-            // dot only doubles it (and used to sit somewhere else entirely).
+-            if !self.keyboard_mouse_mode() {
++            // The game's own dot marks where a click lands. A hardware mouse
++            // used to suppress it (the system pointer was assumed to be the
++            // same place, but on iOS it is not: the reported mismatch between
++            // the native arrow and the game's pointer). Touch always had it;
++            // with a mouse it is drawn in every screen now, and the shell
++            // hides the system pointer so only this one remains.
++            if !self.hardware_input_attached()
++                && (!self.keyboard_mouse_mode() || self.gui_takes_touch())
++            {
+                 let (x, y) = self.cursor;
+                 batch.fill(&self.gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
+                 batch.fill(&self.gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));
+diff --git a/crates/horizon-client/src/title/preset_buttons.rs b/crates/horizon-client/src/title/preset_buttons.rs
+index e558135..d080fbf 100644
+--- a/crates/horizon-client/src/title/preset_buttons.rs
++++ b/crates/horizon-client/src/title/preset_buttons.rs
+@@ -57,6 +57,11 @@ impl Title {
+                         3,
+                     )
+                     .does(crate::widgets::Action::Options),
++                ];
++                // iOS has no quit: ending the engine returns to the launcher,
++                // and that is not a title-screen menu choice.
++                #[cfg(not(target_os = "ios"))]
++                buttons.push(
+                     b(
+                         cx + 2.0,
+                         y + 96.0,
+@@ -66,7 +71,7 @@ impl Title {
+                         2,
+                     )
+                     .does(crate::widgets::Action::Exit),
+-                ];
++                );
+                 // CommonButtons' icon buttons; Horizon's Join a Friend (an
+                 // invite code) sits behind vanilla's Friends button.
+                 for (i, (key, plain, id, icon)) in [
