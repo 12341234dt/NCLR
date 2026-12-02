@@ -36,8 +36,26 @@ index cdf88c0..8fd7d63 100644
      pub(super) fn touchpad_sprint_is_hold(&self) -> bool {
          self.touchpad
              .as_ref()
+diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
+index 050e91c..6807a5c 100644
+--- a/crates/horizon-client/src/entry.rs
++++ b/crates/horizon-client/src/entry.rs
+@@ -111,6 +111,13 @@ pub(crate) fn ios_keyboard_mouse_active() -> bool {
+         && IOS_KEYBOARD_MOUSE_ACTIVE.load(Ordering::SeqCst)
+ }
+ 
++
++/// Whether a controller (or other hardware input) is attached.
++#[cfg(target_os = "ios")]
++pub(crate) fn ios_hardware_attached() -> bool {
++    IOS_HARDWARE_ATTACHED.load(Ordering::SeqCst)
++}
++
+ #[cfg(target_os = "ios")]
+ pub(crate) fn ios_hardware_mouse() -> bool {
+     IOS_HARDWARE_MOUSE.load(Ordering::SeqCst)
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 856650b..b6da552 100644
+index 856650b..6186dab 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -5346,7 +5346,19 @@ impl Game<'_> {
@@ -48,7 +66,7 @@ index 856650b..b6da552 100644
 +        // The shell reports a controller through the iOS entry point; other
 +        // platforms have no such flag here.
 +        #[cfg(target_os = "ios")]
-+        let controller_owns_ui = crate::entry::ios_hardware_input();
++        let controller_owns_ui = crate::entry::ios_hardware_attached();
 +        #[cfg(not(target_os = "ios"))]
 +        let controller_owns_ui = false;
 +        // A controller owns the screen: the on-screen touch controls (the
