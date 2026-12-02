@@ -126,28 +126,25 @@ index 856650b..6186dab 100644
                  let (x, y) = self.cursor;
                  batch.fill(&self.gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
                  batch.fill(&self.gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));
-diff --git a/crates/horizon-client/src/title/preset_buttons.rs b/crates/horizon-client/src/title/preset_buttons.rs
-index e558135..d080fbf 100644
---- a/crates/horizon-client/src/title/preset_buttons.rs
-+++ b/crates/horizon-client/src/title/preset_buttons.rs
-@@ -57,6 +57,11 @@ impl Title {
-                         3,
-                     )
-                     .does(crate::widgets::Action::Options),
-+                ];
-+                // iOS has no quit: ending the engine returns to the launcher,
-+                // and that is not a title-screen menu choice.
-+                #[cfg(not(target_os = "ios"))]
-+                buttons.push(
-                     b(
-                         cx + 2.0,
-                         y + 96.0,
-@@ -66,7 +71,7 @@ impl Title {
-                         2,
-                     )
-                     .does(crate::widgets::Action::Exit),
--                ];
-+                );
-                 // CommonButtons' icon buttons; Horizon's Join a Friend (an
-                 // invite code) sits behind vanilla's Friends button.
-                 for (i, (key, plain, id, icon)) in [
+diff --git a/crates/horizon-client/src/title.rs b/crates/horizon-client/src/title.rs
+index 467cafd..7a5a91d 100644
+--- a/crates/horizon-client/src/title.rs
++++ b/crates/horizon-client/src/title.rs
+@@ -2356,7 +2356,16 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
+                 self.enter_singleplayer();
+                 Action::None
+             }
+-            (Mode::Main, Some(2)) => Action::Quit,
++            (Mode::Main, Some(2)) => {
++                // iOS draws the Quit Game button but gives it no action:
++                // ending the engine there would return to the launcher
++                // instead of quitting the app.
++                if cfg!(target_os = "ios") {
++                    Action::None
++                } else {
++                    Action::Quit
++                }
++            }
+             (Mode::BanNotice(_), Some(id @ 120..=122)) => {
+                 // BanNoticeScreens' callback: Open in Browser opens the link, Copy copies it
+                 // and answers no; all of them run `next`.
