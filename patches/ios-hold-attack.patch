@@ -1,0 +1,35 @@
+diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
+index 9289a31..d294f9d 100644
+--- a/crates/horizon-client/src/game/interface/pad/mod.rs
++++ b/crates/horizon-client/src/game/interface/pad/mod.rs
+@@ -291,6 +291,15 @@ impl Pads {
+         self.touch_input = state != PadState::default();
+         self.injected = state;
+     }
++    /// Whether the pad currently holds an action routed to this mouse button.
++    /// The touch attack latch leaves such an action alone: its release is the
++    /// pad's own edge, and clearing it every frame without a touch turned a
++    /// held trigger (RT attack) into a single click.
++    pub(super) fn holds_mouse_action(&self, button: MouseButton) -> bool {
++        self.actions.iter().flatten().any(|action| {
++            matches!(gamepad::route(action), Some(Route::Mouse(b)) if b == button)
++        })
++    }
+     /// A replay's pad button, in place of `pad`'s line.
+     pub(super) fn inject_button(&mut self, button: Button, down: bool) {
+         self.injected.set(button, down);
+diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
+index d63a372..ba32147 100644
+--- a/crates/horizon-client/src/game/interface/pointer_capture.rs
++++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
+@@ -333,7 +333,9 @@ impl Game<'_> {
+         if held {
+             self.toggles.0[2].set_down(true, false);
+             self.left = self.toggles.is_down(2);
+-        } else if !self.mouse_mapping_held_elsewhere(button, Source::Pad) {
++        } else if !self.pad.holds_mouse_action(button)
++            && !self.mouse_mapping_held_elsewhere(button, Source::Pad)
++        {
+             // Releasing is idempotent and must run even when the previous
+             // frame already saw no attack. Otherwise a release that arrives
+             // after a screen transition can leave left stuck down and mine
