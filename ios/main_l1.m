@@ -46,11 +46,20 @@ extern void horizon_ios_touch(uint64_t touch_id, int phase, double x, double y);
 // can only disagree about where a click lands.
 static BOOL NCLRPointerLockWanted = NO;
 
+/// iPadOS is the platform that grants the pointer lock this game asks for. On
+/// iPhone the same request left the system pointer hidden while the game did
+/// not draw a cursor of its own, so the menus lost their dot; the phone keeps
+/// the system pointer instead.
+static BOOL NCLRPointerLockAvailable(void) {
+    return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
+}
+
 @interface UIViewController (NCLRPointerLock)
 @end
 @implementation UIViewController (NCLRPointerLock)
 - (BOOL)prefersPointerLocked {
-    return NCLRPointerLockWanted && horizon_ios_pointer_hidden() != 0;
+    return NCLRPointerLockAvailable() && NCLRPointerLockWanted &&
+           horizon_ios_pointer_hidden() != 0;
 }
 // While the game runs its own screen, the home indicator and the edge gestures
 // sit on top of the hotbar and the touch controls: hide the indicator, defer
@@ -1744,8 +1753,12 @@ static void NCLRHideGameWindows(void) {
 
 - (void)refreshPointerLock {
     // The engine holds the pointer while the game runs: it draws the cursor in
-    // menus, so there is no second system pointer to line up with it.
-    BOOL desired = NCLRPointerLockWanted && horizon_ios_pointer_hidden() != 0;
+    // menus, so there is no second system pointer to line up with it. That
+    // works on iPadOS, which grants the lock; on iPhone the lock path leaves no
+    // cursor at all (the reported missing dot), so the phone keeps the system
+    // pointer and only the game's deltas turn the view.
+    BOOL desired = NCLRPointerLockAvailable() && NCLRPointerLockWanted &&
+                   horizon_ios_pointer_hidden() != 0;
     if (desired != self.lockDesired) {
         self.lockDesired = desired;
         NCLRLog(@"pointer: lock desired=%d", desired);
