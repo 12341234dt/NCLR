@@ -1003,10 +1003,21 @@ static BOOL NCLRNeedsTouchBridge(void) {
 @interface NCLRTouchForwarder : UIGestureRecognizer <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *gameView;
 @property (nonatomic, assign) NSInteger activeCount;
+/// The synthetic ids still down. UIKit can drop the end of a finger (a system
+/// edge gesture, a call banner, the recognizer being reset); every one of them
+/// must be cancelled or the engine keeps the touch contact's hold (mining a
+/// block forever) after the finger has gone.
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *activeTouches;
 - (void)forwardTouches:(NSSet<UITouch *> *)touches phase:(NSInteger)phase;
+- (void)cancelActiveTouches;
 @end
 
 @implementation NCLRTouchForwarder
+- (NSMutableSet<NSNumber *> *)activeTouches {
+    if (!_activeTouches) _activeTouches = [NSMutableSet set];
+    return _activeTouches;
+}
+
 - (void)forwardTouches:(NSSet<UITouch *> *)touches phase:(NSInteger)phase {
     UIView *view = self.gameView;
     if (!view) return;
@@ -1018,8 +1029,23 @@ static BOOL NCLRNeedsTouchBridge(void) {
         // bit keeps the synthetic ids apart from the cancellation events the
         // canceled view still sends for the same pointers.
         uint64_t touch_id = 0x8000000000000000ULL | (uint64_t)(uintptr_t)touch;
+        NSNumber *key = @((uintptr_t)touch);
+        if (phase == 0) {
+            [self.activeTouches addObject:key];
+        } else if (phase == 2 || phase == 3) {
+            [self.activeTouches removeObject:key];
+        }
         horizon_ios_touch(touch_id, phase, point.x * scale, point.y * scale);
     }
+}
+
+- (void)cancelActiveTouches {
+    for (NSNumber *key in self.activeTouches) {
+        uint64_t touch_id = 0x8000000000000000ULL | (uint64_t)key.unsignedLongLongValue;
+        horizon_ios_touch(touch_id, 3, 0.0, 0.0);
+    }
+    [self.activeTouches removeAllObjects];
+    self.activeCount = 0;
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -1058,7 +1084,10 @@ static BOOL NCLRNeedsTouchBridge(void) {
 }
 
 - (void)reset {
-    self.activeCount = 0;
+    // Every forwarded finger must be cancelled: a hold (mining, eating) that
+    // never saw its end would otherwise keep the button down after the finger
+    // is gone. UIKit calls this when the recognizer ends or is torn down.
+    [self cancelActiveTouches];
     [super reset];
 }
 
@@ -1440,6 +1469,10 @@ static BOOL NCLRNeedsTouchBridge(void) {
 
 - (void)removeTouchBridge {
     if (self.touchForwarder) {
+        // A finger still down when the bridge goes away (Quit Game, the window
+        // being replaced) would otherwise stay held in the engine: cancel it
+        // first, then remove the recognizer.
+        [self.touchForwarder cancelActiveTouches];
         [self.touchForwarder.view removeGestureRecognizer:self.touchForwarder];
         self.touchForwarder = nil;
     }
