@@ -228,7 +228,17 @@ impl<T> EventLoop<T> {
     {
         let _span = tracing::debug_span!("winit::EventLoop::run").entered();
 
-        self.event_loop.run(event_handler)
+        // iOS cannot quit the app, but the engine's run returns on Quit Game so
+        // the launcher can take the window back; other platforms never return.
+        #[cfg(target_os = "ios")]
+        {
+            self.event_loop.run(event_handler);
+            Ok(())
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            self.event_loop.run(event_handler)
+        }
     }
 
     /// Run the application with the event loop on the calling thread.
@@ -262,7 +272,17 @@ impl<T> EventLoop<T> {
     #[inline]
     #[cfg(not(all(web_platform, target_feature = "exception-handling")))]
     pub fn run_app<A: ApplicationHandler<T>>(self, app: &mut A) -> Result<(), EventLoopError> {
-        self.event_loop.run(|event, event_loop| dispatch_event_for_app(app, event_loop, event))
+        // iOS cannot quit the app, but the engine's run returns on Quit Game so
+        // the launcher can take the window back; other platforms never return.
+        #[cfg(target_os = "ios")]
+        {
+            self.event_loop.run(|event, event_loop| dispatch_event_for_app(app, event_loop, event));
+            Ok(())
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            self.event_loop.run(|event, event_loop| dispatch_event_for_app(app, event_loop, event))
+        }
     }
 
     /// Creates an [`EventLoopProxy`] that can be used to dispatch user events

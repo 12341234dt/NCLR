@@ -33,17 +33,37 @@ extern void horizon_ios_hardware_mouse_button(int button, int pressed);
 extern void horizon_ios_hardware_mouse_scroll(double dx, double dy);
 extern void horizon_ios_text_commit(const char *text);
 extern void horizon_ios_set_text_input_hooks(void (*begin)(void), void (*end)(void));
+extern void horizon_ios_gamepad(unsigned int buttons, float lx, float ly,
+                                float rx, float ry, float lt, float rt);
+extern void horizon_ios_gamepad_connected(int connected);
+extern void horizon_ios_gamepad_style(int style);
+extern void horizon_ios_set_virtual_mouse(int active);
+extern void horizon_ios_touch(uint64_t touch_id, int phase, double x, double y);
 
-// The game used to lock the iPadOS pointer while playing so a mouse dragged to
-// the screen edge could not open the dock. The lock also froze the pointer for
-// menus on some iPads (the position UIKit reports goes stale once locked), and a
-// frozen cursor is worse than the dock gesture: iOS never locks now, the system
-// pointer stays live everywhere, and the game follows it.
+// The game owns the pointer (and draws its own cursor) for as long as the
+// engine runs; the launcher wants the system pointer back the moment it stops.
+// The pointer is hidden rather than left beside the game's cursor: two cursors
+// can only disagree about where a click lands.
+static BOOL NCLRPointerLockWanted = NO;
+
 @interface UIViewController (NCLRPointerLock)
 @end
 @implementation UIViewController (NCLRPointerLock)
 - (BOOL)prefersPointerLocked {
-    return NO;
+    return NCLRPointerLockWanted && horizon_ios_pointer_hidden() != 0;
+}
+// While the game runs its own screen, the home indicator and the edge gestures
+// sit on top of the hotbar and the touch controls: hide the indicator, defer
+// the first edge swipe, and hide the status bar if the app lets a controller
+// choose.
+- (BOOL)prefersHomeIndicatorAutoHidden {
+    return NCLRPointerLockWanted;
+}
+- (BOOL)prefersStatusBarHidden {
+    return NCLRPointerLockWanted;
+}
+- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures {
+    return NCLRPointerLockWanted ? UIRectEdgeAll : UIRectEdgeNone;
 }
 @end
 
@@ -803,11 +823,22 @@ static BOOL NCLRMouseInvertX = NO;
 static BOOL NCLRMouseInvertY = NO;
 static BOOL NCLRMouseSwapAxes = NO;
 static CGFloat NCLRMouseSensitivity = 1.5;
+/// Touch settings' "drag" mode, mirrored here for the hardware input class
+/// before `NCLRKeymap` is declared.
+static BOOL NCLRVirtualMouseMode = NO;
+/// The controller family the shell detected (0 unknown, 1 Xbox, 2 PlayStation,
+/// 3 Nintendo): the engine's glyphs and a Nintendo pad's letter decoding read
+/// it through `horizon_ios_gamepad_style`.
+static int NCLRGamepadStyle = 0;
 
 /// A window that resigned key stops the engine's mouse-look events until it
 /// becomes key again. iOS can leave the game window resigned with nothing
 /// taking its place after system UI or returning from the background, so a
 /// visible window is made key when no window holds the key.
+static UIView *NCLRFindGameView(UIView *root);
+static UIWindow *NCLRGameWindow(void);
+static void NCLREnsureGameViewInteractive(void);
+
 static void NCLRRestoreVisibleKeyWindow(void) {
     UIWindow *candidate = nil;
     BOOL anyKey = NO;
@@ -836,6 +867,8 @@ static CGPoint NCLRPointerPixel = {-1.0, -1.0};
 // pointer to fall back on, which is how camera look died until a click.
 static BOOL NCLRSystemPointerHidden = NO;
 
+// The game owns the pointer (and draws its own cursor) only while the engine
+// runs; the launcher needs the system pointer back the moment it stops.
 static void NCLRNotePointerAtPixel(CGPoint pixel);
 
 // The game draws its own crosshair, and a captured pointer means the player is
@@ -889,6 +922,162 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 }
 @end
 
+/// Apple's GameController names the face buttons by the letters printed on
+/// them, while Horizon's `PadState` counts their places (South is the bottom
+/// button, East the right one). A Nintendo pad prints A on the right and B at
+/// the bottom, so its labels have to be turned into places here; every other
+/// family already has A/Cross at the bottom.
+static BOOL NCLRGamepadUsesNintendoLayout(GCController *pad) {
+    if (!pad) return NO;
+    NSString *text = [NSString stringWithFormat:@"%@ %@",
+        pad.vendorName ?: @"", pad.productCategory ?: @""].lowercaseString;
+    return [text containsString:@"nintendo"] || [text containsString:@"switch"] ||
+           [text containsString:@"joy-con"] || [text containsString:@"joycon"];
+}
+
+/// The engine's glyph family for a controller: 1 Xbox, 2 PlayStation,
+/// 3 Nintendo, 0 unknown/auto. The names are the ones GameController reports;
+/// a pad it does not name stays Xbox, which is also Horizon's fallback.
+static int NCLRGamepadStyleOf(GCController *pad) {
+    if (!pad) return 0;
+    NSString *text = [NSString stringWithFormat:@"%@ %@",
+        pad.vendorName ?: @"", pad.productCategory ?: @""].lowercaseString;
+    if ([text containsString:@"nintendo"] || [text containsString:@"switch"] ||
+        [text containsString:@"joy-con"] || [text containsString:@"joycon"]) {
+        return 3;
+    }
+    if ([text containsString:@"playstation"] || [text containsString:@"dualshock"] ||
+        [text containsString:@"dualsense"] || [text containsString:@"sony"] ||
+        [text containsString:@"ps4"] || [text containsString:@"ps5"]) {
+        return 2;
+    }
+    return 1;
+}
+
+@interface NCLRVirtualMouse : NSObject <UIGestureRecognizerDelegate>
+@property (nonatomic, strong) NSTimer *attachTimer;
+/// The game's window and winit view. The recognizer lives on the window so it
+/// still sees a finger even when the game view's own touch delivery is the
+/// thing that is broken; coordinates are taken in the view's space.
+@property (nonatomic, weak) UIWindow *hostWindow;
+@property (nonatomic, weak) UIView *gameView;
+@property (nonatomic, strong) UIPanGestureRecognizer *pan;
+/// This drag is turning the view: the engine must not turn it again from the
+/// same finger.
+@property (nonatomic, assign) BOOL cameraDrag;
++ (instancetype)shared;
+- (void)start;
+- (void)stop;
+- (void)attach;
+- (void)refresh;
+- (CGFloat)pixelScaleForView:(UIView *)view;
+@end
+
+/// `UIGestureRecognizer.state` is readonly to clients but its setter is how a
+/// custom recognizer enters Began/Changed/Ended. Declare it so the compiler
+/// does not reject the assignment.
+@interface UIGestureRecognizer (NCLRTouchState)
+- (void)setState:(UIGestureRecognizerState)state;
+@end
+
+/// iOS 16 and later are the versions where winit's view can render without
+/// receiving touches (17/18 are the confirmed cases; newer releases inherit
+/// the same scene/key-window rules). The window-level forwarder is installed
+/// from iOS 16 on, and it cancels the view's copy so a device where winit
+/// still works does not get the finger twice.
+static BOOL NCLRNeedsTouchBridge(void) {
+    static NSInteger major;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        major = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+    });
+    return major >= 16;
+}
+
+/// iOS 17/18 do not deliver touches to winit's view on some devices (the
+/// surface renders, but nothing responds). This recognizer lives on the game's
+/// window instead: it takes every finger, cancels the view's copy and injects
+/// a synthetic `WindowEvent::Touch` through `horizon_ios_touch`, the same event
+/// the engine's touch layer already understands. UIKit overlays such as the
+/// shell's IME text view are left alone.
+@interface NCLRTouchForwarder : UIGestureRecognizer <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) UIView *gameView;
+@property (nonatomic, assign) NSInteger activeCount;
+- (void)forwardTouches:(NSSet<UITouch *> *)touches phase:(NSInteger)phase;
+@end
+
+@implementation NCLRTouchForwarder
+- (void)forwardTouches:(NSSet<UITouch *> *)touches phase:(NSInteger)phase {
+    UIView *view = self.gameView;
+    if (!view) return;
+    UIScreen *screen = view.window.screen ?: UIScreen.mainScreen;
+    CGFloat scale = screen.scale > 0.0 ? screen.scale : 1.0;
+    for (UITouch *touch in touches) {
+        CGPoint point = [touch locationInView:view];
+        // Winit's real touches use the UITouch pointer as their id. The high
+        // bit keeps the synthetic ids apart from the cancellation events the
+        // canceled view still sends for the same pointers.
+        uint64_t touch_id = 0x8000000000000000ULL | (uint64_t)(uintptr_t)touch;
+        horizon_ios_touch(touch_id, phase, point.x * scale, point.y * scale);
+    }
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    [self forwardTouches:touches phase:0];
+    self.activeCount += (NSInteger)touches.count;
+    [self setState:self.state == UIGestureRecognizerStatePossible
+        ? UIGestureRecognizerStateBegan
+        : UIGestureRecognizerStateChanged];
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    [self forwardTouches:touches phase:1];
+    [self setState:UIGestureRecognizerStateChanged];
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    [self forwardTouches:touches phase:2];
+    self.activeCount -= (NSInteger)touches.count;
+    if (self.activeCount <= 0) {
+        self.activeCount = 0;
+        [self setState:UIGestureRecognizerStateEnded];
+    }
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    [self forwardTouches:touches phase:3];
+    self.activeCount -= (NSInteger)touches.count;
+    if (self.activeCount <= 0) {
+        self.activeCount = 0;
+        [self setState:UIGestureRecognizerStateCancelled];
+    }
+}
+
+- (void)reset {
+    self.activeCount = 0;
+    [super reset];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+       shouldReceiveTouch:(UITouch *)touch {
+    (void)gestureRecognizer;
+    if ([touch.view isKindOfClass:UITextView.class]) return NO;
+    if ([touch.view isKindOfClass:UITextField.class]) return NO;
+    return YES;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    (void)gestureRecognizer;
+    (void)other;
+    return YES;
+}
+@end
+
 @interface NCLRHardwareInput : NSObject
 @property (nonatomic, strong) GCKeyboard *keyboard;
 @property (nonatomic, strong) GCMouse *mouse;
@@ -917,6 +1106,22 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 @property (nonatomic, assign) BOOL hasAbsolutePixel;
 @property (nonatomic, assign) NSTimeInterval lastAbsoluteTime;
 @property (nonatomic, strong) NSTimer *buttonWatch;
+@property (nonatomic, strong) NSTimer *gamepadWatch;
+@property (nonatomic, strong) GCController *controller;
+/// Buttons pressed and released between two 60 Hz polls, as a bit set: a tap
+/// shorter than a frame would otherwise never reach the game.
+@property (nonatomic, assign) uint32_t gamepadTapMask;
+/// When the mouse last reported movement or a button: a `GCMouse` that has
+/// never done either is not evidence that a pointer is attached.
+@property (nonatomic, assign) NSTimeInterval lastMouseActivity;
+/// The iOS 17/18 window-level touch bridge, when it is installed.
+@property (nonatomic, strong) NCLRTouchForwarder *touchForwarder;
+@property (nonatomic, weak) UIWindow *touchForwarderWindow;
+@property (nonatomic, assign) BOOL touchBridgeLogged;
+/// A real mouse has reported at least once this session. `GCMouse.mice` can
+/// stay empty on iPhone, so after the first report `GCMouse.current` is
+/// trusted to keep the same mouse across pauses.
+@property (nonatomic, assign) BOOL sawMouseEvent;
 + (instancetype)shared;
 - (void)start;
 - (void)stop;
@@ -931,6 +1136,12 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 - (void)updateLockState;
 - (void)syncSystemPointerHidden;
 - (void)ensureHoverForView:(UIView *)view;
+- (void)installGamepadHandlersForPad:(GCController *)pad;
+- (void)clearGamepadHandlers;
+- (void)ensureTouchBridge;
+- (void)removeTouchBridge;
+- (void)bindTap:(GCControllerButtonInput *)button bit:(uint32_t)bit;
+- (void)noteMouseActivity;
 @end
 
 @implementation NCLRHardwareInput
@@ -953,6 +1164,9 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 - (void)start {
     if (self.running) return;
     self.running = YES;
+    NCLRPointerLockWanted = YES;
+    self.gamepadTapMask = 0;
+    NCLRGamepadStyle = 0;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(devicesChanged:)
                    name:GCKeyboardDidConnectNotification object:nil];
@@ -994,20 +1208,203 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
                                              userInfo:nil
                                               repeats:YES];
     [NSRunLoop.mainRunLoop addTimer:self.buttonWatch forMode:NSRunLoopCommonModes];
+    // A controller is read every frame: GCController exposes state, not a
+    // stream of edges like GCMouse, and the engine's pad handling wants the
+    // current sticks and buttons each frame.
+    [center addObserver:self selector:@selector(gamepadsChanged:)
+                   name:GCControllerDidConnectNotification object:nil];
+    [center addObserver:self selector:@selector(gamepadsChanged:)
+                   name:GCControllerDidDisconnectNotification object:nil];
+    [GCController startWirelessControllerDiscoveryWithCompletionHandler:nil];
+    self.gamepadWatch = [NSTimer timerWithTimeInterval:1.0 / 60.0
+                                                target:self
+                                              selector:@selector(pollGamepad:)
+                                              userInfo:nil
+                                               repeats:YES];
+    [NSRunLoop.mainRunLoop addTimer:self.gamepadWatch forMode:NSRunLoopCommonModes];
+    [self pollGamepad:nil];
     [self refreshDevices];
+    [NCLRVirtualMouse.shared start];
+}
+
+- (void)gamepadsChanged:(NSNotification *)note {
+    (void)note;
+    [self pollGamepad:nil];
+    // A controller is an input device like the mouse: its arrival takes the
+    // on-screen key mappings away, its removal brings them back.
+    [self refreshDevices];
+}
+
+/// Reads the active pad every frame. `PadState` counts button *places*, so a
+/// Nintendo pad's printed letters are translated to places here; triggers go
+/// over as their full analog values and the game applies its own
+/// `triggerThreshold`, so lowering or raising it (or moving attack/use to a
+/// trigger) behaves exactly like a desktop pad.
+- (void)pollGamepad:(NSTimer *)timer {
+    (void)timer;
+    // Keep the pad already in use while it is still connected: a second
+    // controller arriving must not take the first one's place mid-game.
+    GCController *pad = self.controller;
+    if (!pad || ![GCController.controllers containsObject:pad]) {
+        pad = GCController.current;
+    }
+    if (!pad) {
+        pad = GCController.controllers.firstObject;
+    }
+    if (pad != self.controller) {
+        // Handlers belong to the old pad's buttons; detach before the switch.
+        [self clearGamepadHandlers];
+        self.controller = pad;
+        self.gamepadTapMask = 0;
+        NCLRGamepadStyle = NCLRGamepadStyleOf(pad);
+        horizon_ios_gamepad_style(NCLRGamepadStyle);
+        horizon_ios_gamepad_connected(pad != nil ? 1 : 0);
+        if (pad) {
+            // Handlers run on the main queue, like the poll timer, so the tap
+            // latch needs no locking.
+            pad.handlerQueue = dispatch_get_main_queue();
+            [self installGamepadHandlersForPad:pad];
+            NCLRLog(@"gamepad: %@ / %@ style=%d", pad.vendorName ?: @"?",
+                    pad.productCategory ?: @"?", NCLRGamepadStyle);
+        } else {
+            NCLRLog(@"gamepad: disconnected");
+        }
+        // A controller is an input device like the mouse: its arrival takes the
+        // on-screen key mappings away, its removal brings them back.
+        [self refreshDevices];
+    }
+    GCExtendedGamepad *gamepad = pad.extendedGamepad;
+    if (!gamepad) {
+        self.gamepadTapMask = 0;
+        horizon_ios_gamepad(0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+    // A tap shorter than this 60 Hz poll is caught by the button handlers and
+    // held for exactly one frame, so quick jumps/sneaks are not lost.
+    uint32_t buttons = self.gamepadTapMask;
+    self.gamepadTapMask = 0;
+    BOOL nintendo = NCLRGamepadUsesNintendoLayout(pad);
+    // South is the bottom face button, East the right one (Button::ALL order).
+    // On a Nintendo pad the printed A is on the right and B at the bottom.
+    if (nintendo) {
+        if (gamepad.buttonB.isPressed) buttons |= 1u << 0;
+        if (gamepad.buttonA.isPressed) buttons |= 1u << 1;
+        if (gamepad.buttonY.isPressed) buttons |= 1u << 2;
+        if (gamepad.buttonX.isPressed) buttons |= 1u << 3;
+    } else {
+        if (gamepad.buttonA.isPressed) buttons |= 1u << 0;
+        if (gamepad.buttonB.isPressed) buttons |= 1u << 1;
+        if (gamepad.buttonX.isPressed) buttons |= 1u << 2;
+        if (gamepad.buttonY.isPressed) buttons |= 1u << 3;
+    }
+    if (gamepad.leftShoulder.isPressed) buttons |= 1u << 4;
+    if (gamepad.rightShoulder.isPressed) buttons |= 1u << 5;
+    // Triggers stay analog: their bit is the engine's to set at its own
+    // threshold. Sending a hardcoded bit here made the game's
+    // triggerThreshold setting (and any trigger rebinding) disagree with it.
+    float leftTrigger = (float)gamepad.leftTrigger.value;
+    float rightTrigger = (float)gamepad.rightTrigger.value;
+    if (!isfinite(leftTrigger) || leftTrigger < 0.0f) leftTrigger = 0.0f;
+    if (!isfinite(rightTrigger) || rightTrigger < 0.0f) rightTrigger = 0.0f;
+    if (leftTrigger > 1.0f) leftTrigger = 1.0f;
+    if (rightTrigger > 1.0f) rightTrigger = 1.0f;
+    if (gamepad.buttonOptions.isPressed) buttons |= 1u << 8;
+    if (gamepad.buttonMenu.isPressed) buttons |= 1u << 9;
+    if (gamepad.leftThumbstickButton.isPressed) buttons |= 1u << 10;
+    if (gamepad.rightThumbstickButton.isPressed) buttons |= 1u << 11;
+    if (gamepad.dpad.up.isPressed) buttons |= 1u << 12;
+    if (gamepad.dpad.down.isPressed) buttons |= 1u << 13;
+    if (gamepad.dpad.left.isPressed) buttons |= 1u << 14;
+    if (gamepad.dpad.right.isPressed) buttons |= 1u << 15;
+    horizon_ios_gamepad(buttons,
+                        (float)gamepad.leftThumbstick.xAxis.value,
+                        (float)gamepad.leftThumbstick.yAxis.value,
+                        (float)gamepad.rightThumbstick.xAxis.value,
+                        (float)gamepad.rightThumbstick.yAxis.value,
+                        leftTrigger,
+                        rightTrigger);
+}
+
+/// One button's press latches its `PadState` bit until the next poll. Releases
+/// need no latch: the polled state already says the button is up.
+- (void)bindTap:(GCControllerButtonInput *)button bit:(uint32_t)bit {
+    if (!button) return;
+    __weak typeof(self) weakSelf = self;
+    button.pressedChangedHandler = ^(GCControllerButtonInput *input, float value, BOOL pressed) {
+        (void)input; (void)value;
+        if (!pressed) return;
+        NCLRHardwareInput *strongSelf = weakSelf;
+        if (strongSelf) strongSelf.gamepadTapMask |= bit;
+    };
+}
+
+- (void)installGamepadHandlersForPad:(GCController *)pad {
+    GCExtendedGamepad *gamepad = pad.extendedGamepad;
+    if (!gamepad) return;
+    BOOL nintendo = NCLRGamepadUsesNintendoLayout(pad);
+    [self bindTap:gamepad.buttonA bit:(nintendo ? 1u << 1 : 1u << 0)];
+    [self bindTap:gamepad.buttonB bit:(nintendo ? 1u << 0 : 1u << 1)];
+    [self bindTap:gamepad.buttonX bit:(nintendo ? 1u << 3 : 1u << 2)];
+    [self bindTap:gamepad.buttonY bit:(nintendo ? 1u << 2 : 1u << 3)];
+    [self bindTap:gamepad.leftShoulder bit:1u << 4];
+    [self bindTap:gamepad.rightShoulder bit:1u << 5];
+    [self bindTap:gamepad.buttonOptions bit:1u << 8];
+    [self bindTap:gamepad.buttonMenu bit:1u << 9];
+    [self bindTap:gamepad.leftThumbstickButton bit:1u << 10];
+    [self bindTap:gamepad.rightThumbstickButton bit:1u << 11];
+    [self bindTap:gamepad.dpad.up bit:1u << 12];
+    [self bindTap:gamepad.dpad.down bit:1u << 13];
+    [self bindTap:gamepad.dpad.left bit:1u << 14];
+    [self bindTap:gamepad.dpad.right bit:1u << 15];
+}
+
+- (void)clearGamepadHandlers {
+    GCExtendedGamepad *gamepad = self.controller.extendedGamepad;
+    if (!gamepad) return;
+    gamepad.buttonA.pressedChangedHandler = nil;
+    gamepad.buttonB.pressedChangedHandler = nil;
+    gamepad.buttonX.pressedChangedHandler = nil;
+    gamepad.buttonY.pressedChangedHandler = nil;
+    gamepad.leftShoulder.pressedChangedHandler = nil;
+    gamepad.rightShoulder.pressedChangedHandler = nil;
+    gamepad.buttonOptions.pressedChangedHandler = nil;
+    gamepad.buttonMenu.pressedChangedHandler = nil;
+    gamepad.leftThumbstickButton.pressedChangedHandler = nil;
+    gamepad.rightThumbstickButton.pressedChangedHandler = nil;
+    gamepad.dpad.up.pressedChangedHandler = nil;
+    gamepad.dpad.down.pressedChangedHandler = nil;
+    gamepad.dpad.left.pressedChangedHandler = nil;
+    gamepad.dpad.right.pressedChangedHandler = nil;
 }
 
 - (void)stop {
     if (!self.running) return;
     self.running = NO;
+    // The launcher takes the pointer back: ask iPadOS to release the lock the
+    // game held, before the pointer interaction is torn down.
+    NCLRPointerLockWanted = NO;
+    self.lockDesired = NO;
+    [self requestPointerLock];
     [self.watchdog invalidate];
     self.watchdog = nil;
     [self.buttonWatch invalidate];
     self.buttonWatch = nil;
+    [self.gamepadWatch invalidate];
+    self.gamepadWatch = nil;
+    [GCController stopWirelessControllerDiscovery];
+    [self clearGamepadHandlers];
+    self.controller = nil;
+    self.gamepadTapMask = 0;
+    horizon_ios_gamepad_connected(0);
+    horizon_ios_gamepad_style(0);
+    NCLRGamepadStyle = 0;
+    horizon_ios_gamepad(0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     [NSNotificationCenter.defaultCenter removeObserver:self];
     NCLRSystemPointerHidden = NO;
     [self detachKeyboard:YES];
     [self detachMouse];
+    self.sawMouseEvent = NO;
+    self.lastMouseActivity = 0.0;
     if (self.pointerHiding) {
         [self.pointerHidingView removeInteraction:self.pointerHiding];
     }
@@ -1017,6 +1414,8 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
         [self.pointerHover.view removeGestureRecognizer:self.pointerHover];
         self.pointerHover = nil;
     }
+    [self removeTouchBridge];
+    [NCLRVirtualMouse.shared stop];
     horizon_ios_set_hardware_input(0, 0);
     self.cursorReady = NO;
 }
@@ -1025,8 +1424,10 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     if ([note.name isEqualToString:UIApplicationWillResignActiveNotification] ||
         [note.name isEqualToString:UIApplicationDidEnterBackgroundNotification]) {
         // Leaving the app is another place a release never arrives; the game
-        // must not keep mining behind the launcher.
+        // must not keep mining behind the launcher. A virtual-mouse look must
+        // not stay latched either.
         [self releaseAllButtons];
+        horizon_ios_set_virtual_mouse(0);
     }
     __weak typeof(self) weakSelf = self;
     NCLRRunOnMain(^{ [weakSelf refreshDevices]; });
@@ -1037,12 +1438,64 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     [self refreshDevices];
 }
 
+- (void)removeTouchBridge {
+    if (self.touchForwarder) {
+        [self.touchForwarder.view removeGestureRecognizer:self.touchForwarder];
+        self.touchForwarder = nil;
+    }
+    self.touchForwarderWindow = nil;
+}
+
+/// Puts the iOS 17/18 touch bridge on the game's window. Called from the
+/// device watchdog and the key-window notification, so a window created late
+/// or recreated after Quit Game gets it without a relaunch.
+- (void)ensureTouchBridge {
+    if (!NCLRNeedsTouchBridge()) return;
+    UIWindow *window = NCLRGameWindow();
+    UIView *game = NCLRFindGameView(window);
+    if (!window || !game) return;
+    window.userInteractionEnabled = YES;
+    if (self.touchForwarder && self.touchForwarderWindow == window &&
+        self.touchForwarder.view == window) {
+        self.touchForwarder.gameView = game;
+        return;
+    }
+    [self removeTouchBridge];
+    NCLRTouchForwarder *forwarder =
+        [[NCLRTouchForwarder alloc] initWithTarget:nil action:nil];
+    forwarder.gameView = game;
+    forwarder.cancelsTouchesInView = YES;
+    forwarder.delaysTouchesBegan = NO;
+    forwarder.delegate = forwarder;
+    [window addGestureRecognizer:forwarder];
+    self.touchForwarder = forwarder;
+    self.touchForwarderWindow = window;
+    if (!self.touchBridgeLogged) {
+        self.touchBridgeLogged = YES;
+        NCLRLog(@"touch bridge: iOS %ld window=%@ view=%@",
+                (long)NSProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                NSStringFromClass(window.class), NSStringFromClass(game.class));
+    }
+}
+
 - (void)refreshDevices {
     NCLRRestoreVisibleKeyWindow();
+    NCLREnsureGameViewInteractive();
+    // iOS 17/18: the window's own touch forwarder is the path that actually
+    // reaches the game when winit's view does not.
+    [self ensureTouchBridge];
+    // Another path to the pad: the device watchdog runs even when the pad's
+    // own timer is delayed by a long frame or a screen transition.
+    [NCLRVirtualMouse.shared attach];
     GCKeyboard *keyboard = GCKeyboard.coalescedKeyboard;
-    GCMouse *mouse = GCMouse.current;
-    if (!mouse) {
-        mouse = GCMouse.mice.firstObject;
+    // `GCMouse.current` can name a mouse the system has no real reports for
+    // (iOS 17/18 on iPhone reports one in some configurations). A mouse only
+    // counts when it is in the connected list, or when it has actually
+    // produced movement/buttons; otherwise the touch controls would be
+    // disabled on a device the player is trying to tap.
+    GCMouse *mouse = GCMouse.mice.firstObject;
+    if (!mouse && self.sawMouseEvent) {
+        mouse = GCMouse.current;
     }
     self.keyboardMissTicks = keyboard ? 0 : self.keyboardMissTicks + 1;
     self.mouseMissTicks = mouse ? 0 : self.mouseMissTicks + 1;
@@ -1065,13 +1518,114 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     }
     BOOL hasKeyboard = self.keyboard != nil;
     BOOL hasMouse = self.mouse != nil;
-    horizon_ios_set_hardware_input((hasKeyboard || hasMouse) ? 1 : 0, hasMouse ? 1 : 0);
+    // Touch must survive a hardware keyboard *and* a mouse. An iPad with a
+    // Smart/Magic Keyboard or a trackpad reports a GCMouse, and the old rule
+    // ("a mouse removes the touch UI") then ignored every finger: that is the
+    // iOS 17/18 "the game starts, the screen does nothing" report. The
+    // virtual-mouse setting is a drag recognizer, not a pointer device, so it
+    // leaves the game's on-screen mapping visible as well. Only a controller
+    // owns its own UI and takes the touch layer away.
+    BOOL controller = self.controller != nil;
+    horizon_ios_set_hardware_input(controller ? 1 : 0, hasMouse ? 1 : 0);
+    (void)hasKeyboard;
     [self refreshPointerLock];
     [self syncSystemPointerHidden];
     [self reconcileButtons];
 }
 
+/// Whether `view` is the view winit draws the game into (`WinitView`). The app
+/// keeps a launcher window beside the game's; pointer positions are only
+/// meaningful in the game's own view, and taking them from the other window is
+/// an offset between the system pointer and the game's cursor.
+static BOOL NCLRIsGameView(UIView *view) {
+    if (!view) return NO;
+    return [NSStringFromClass(view.class) containsString:@"Winit"];
+}
+
+/// The winit view below `root`, if any: its space is the one the engine counts
+/// pointer positions in, so the virtual-mouse pad belongs on it.
+static UIView *NCLRFindGameView(UIView *root) {
+    if (!root) return nil;
+    if (NCLRIsGameView(root)) return root;
+    for (UIView *subview in root.subviews) {
+        UIView *found = NCLRFindGameView(subview);
+        if (found) return found;
+    }
+    return nil;
+}
+
+/// The window the game draws into, when it is on screen.
+static UIWindow *NCLRGameWindow(void) {
+    UIWindow *fallback = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
+            if (candidate.hidden || candidate.alpha < 0.01) continue;
+            if (NCLRIsGameView(candidate.rootViewController.view)) return candidate;
+            if (!candidate.isKeyWindow && !fallback) fallback = candidate;
+        }
+    }
+    if (!fallback) {
+        // iPhone may host winit's view below another controller: the key
+        // window is still where the game draws.
+        fallback = UIApplication.sharedApplication.keyWindow;
+    }
+    return fallback;
+}
+
+/// iOS 17/18 can leave the game's freshly created window unkeyed (the
+/// launcher's window was key a moment earlier), and a view in a non-key window
+/// still draws but can miss the first finger. Make the game window key and
+/// keep the winit view interactive; the touch layer itself lives in the
+/// engine, this only removes the shell-side reasons a tap would not arrive.
+static void NCLREnsureGameViewInteractive(void) {
+    UIWindow *window = NCLRGameWindow();
+    if (!window) return;
+    UIView *game = NCLRFindGameView(window);
+    if (!game) return;
+    if (!game.userInteractionEnabled) game.userInteractionEnabled = YES;
+    if (!game.multipleTouchEnabled) game.multipleTouchEnabled = YES;
+    BOOL anyKey = NO;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
+            if (candidate.hidden || candidate.alpha < 0.01) continue;
+            if (candidate.isKeyWindow) {
+                anyKey = YES;
+                break;
+            }
+        }
+        if (anyKey) break;
+    }
+    if (!anyKey && !window.isKeyWindow) {
+        [window makeKeyWindow];
+        NCLRLog(@"window: made the game window key for touch");
+    }
+    static BOOL logged;
+    if (!logged) {
+        logged = YES;
+        NCLRLog(@"window: game view %@ interactive=%d multi=%d key=%d",
+                NSStringFromClass(game.class), game.userInteractionEnabled,
+                game.multipleTouchEnabled, window.isKeyWindow);
+    }
+}
+
+/// Quit Game ends the engine, not the app: drop the game windows so the
+/// launcher window underneath is the one the player sees again.
+static void NCLRHideGameWindows(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (NCLRIsGameView(window.rootViewController.view)) {
+                window.hidden = YES;
+            }
+        }
+    }
+}
+
 - (UIWindow *)keyWindowForPointer {
+    UIWindow *game = NCLRGameWindow();
+    if (game) return game;
     UIWindow *fallback = nil;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
@@ -1092,6 +1646,13 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 - (UIView *)pointerTargetView {
     UIWindow *window = [self keyWindowForPointer];
     UIView *view = window.rootViewController.view;
+    static BOOL logged;
+    if (!logged && view) {
+        logged = YES;
+        NCLRLog(@"pointer: target %@ %.0fx%.0f scale %.1f",
+                NSStringFromClass(view.class), view.bounds.size.width,
+                view.bounds.size.height, view.contentScaleFactor);
+    }
     return view ?: window;
 }
 
@@ -1105,6 +1666,10 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 
 - (void)windowBecameKey:(NSNotification *)note {
     (void)note;
+    // The game window is up: this is the earliest safe point to put the
+    // virtual-mouse pad on its winit view and the touch bridge on the window.
+    [self ensureTouchBridge];
+    [NCLRVirtualMouse.shared attach];
     if (self.lockDesired) {
         [self requestPointerLock];
     }
@@ -1140,9 +1705,9 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 }
 
 - (void)refreshPointerLock {
-    // No pointer lock on iOS: the system pointer stays visible and moving, and
-    // both the camera and the menus follow its absolute position.
-    BOOL desired = NO;
+    // The engine holds the pointer while the game runs: it draws the cursor in
+    // menus, so there is no second system pointer to line up with it.
+    BOOL desired = NCLRPointerLockWanted && horizon_ios_pointer_hidden() != 0;
     if (desired != self.lockDesired) {
         self.lockDesired = desired;
         NCLRLog(@"pointer: lock desired=%d", desired);
@@ -1231,7 +1796,11 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 
 - (void)syncSystemPointerHidden {
     UIView *view = [self pointerTargetView];
-    NCLRSystemPointerHidden = self.lockDesired && self.lockHeld;
+    // Hiding the arrow does not need the lock: on iPhone iPadOS may never
+    // grant one, and a visible arrow beside the game's own cursor is exactly
+    // the two-cursor mismatch this avoids. But when the lock is not held the
+    // arrow must stay: it is the only pointer those devices report with.
+    NCLRSystemPointerHidden = self.lockDesired && (self.lockHeld || NCLRVirtualMouseMode);
     [self ensureHoverForView:view];
     if (self.pointerHiding && self.pointerHidingView == view) {
         if (NCLRSystemPointerHidden != self.pointerHidden) {
@@ -1329,6 +1898,13 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     self.capsLock = NO;
 }
 
+/// A real mouse report is the only proof that a `GCMouse.current` is not a
+/// placeholder (see `refreshDevices`).
+- (void)noteMouseActivity {
+    self.lastMouseActivity = CFAbsoluteTimeGetCurrent();
+    self.sawMouseEvent = YES;
+}
+
 - (void)attachMouse:(GCMouse *)mouse {
     if (!mouse) return;
     mouse.handlerQueue = dispatch_get_main_queue();
@@ -1338,22 +1914,33 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
         // rate. Passing each report straight on lets the game's own accumulator
         // feed one turn per frame; batching here added a queue hop and made the
         // view move in steps.
-        [NCLRHardwareInput.shared applyMotionDX:deltaX dy:deltaY];
+        NCLRHardwareInput *hardware = NCLRHardwareInput.shared;
+        [hardware noteMouseActivity];
+        [hardware applyMotionDX:deltaX dy:deltaY];
     };
     mouse.mouseInput.leftButton.pressedChangedHandler =
         ^(GCControllerButtonInput *button, float value, BOOL pressed) {
         (void)button; (void)value;
-        NCLRRunOnMain(^{ [NCLRHardwareInput.shared setButton:0 down:pressed]; });
+        NCLRRunOnMain(^{
+            [NCLRHardwareInput.shared noteMouseActivity];
+            [NCLRHardwareInput.shared setButton:0 down:pressed];
+        });
     };
     mouse.mouseInput.rightButton.pressedChangedHandler =
         ^(GCControllerButtonInput *button, float value, BOOL pressed) {
         (void)button; (void)value;
-        NCLRRunOnMain(^{ [NCLRHardwareInput.shared setButton:1 down:pressed]; });
+        NCLRRunOnMain(^{
+            [NCLRHardwareInput.shared noteMouseActivity];
+            [NCLRHardwareInput.shared setButton:1 down:pressed];
+        });
     };
     mouse.mouseInput.middleButton.pressedChangedHandler =
         ^(GCControllerButtonInput *button, float value, BOOL pressed) {
         (void)button; (void)value;
-        NCLRRunOnMain(^{ [NCLRHardwareInput.shared setButton:2 down:pressed]; });
+        NCLRRunOnMain(^{
+            [NCLRHardwareInput.shared noteMouseActivity];
+            [NCLRHardwareInput.shared setButton:2 down:pressed];
+        });
     };
     // The scroll wheel arrives as raw axes: vertical motion rides the first
     // axis with the sign flipped, horizontal motion the second. The game reads
@@ -1364,7 +1951,10 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
         float horizontal = yValue;
         float vertical = -xValue;
         if (horizontal == 0.0f && vertical == 0.0f) return;
-        NCLRRunOnMain(^{ horizon_ios_hardware_mouse_scroll(horizontal, vertical); });
+        NCLRRunOnMain(^{
+            [NCLRHardwareInput.shared noteMouseActivity];
+            horizon_ios_hardware_mouse_scroll(horizontal, vertical);
+        });
     };
     self.cursorReady = NO;
     self.hasAbsolutePixel = NO;
@@ -1403,7 +1993,8 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     // Hover reports can be missed when the view appeared after start(); attach
     // on the first mouse report as well.
     [self ensureHoverForView:[self pointerTargetView]];
-    UIWindow *window = nil;
+    UIWindow *window = NCLRGameWindow();
+    if (!window) {
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
@@ -1413,6 +2004,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
             }
         }
         if (window) break;
+    }
     }
     if (!window) {
         for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
@@ -1456,19 +2048,22 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     // In game only the delta matters; keep the last absolute position for the
     // clicks that land on a menu later, because GCMouse has no position of its
     // own and an unknown pointer must not pin the game cursor to (0, 0).
-    if (self.lockDesired) {
-        if (!self.lockHeld) {
-            // The system is not locked: UIKit reports the pointer absolutely
-            // and notePointerAtPixel turns that into look. GCMouse has no
-            // relative motion here; forwarding any would double the turn.
-            return;
+    if (self.lockDesired && self.lockHeld) {
+        // Locked: the system pointer is hidden and the game draws its own, so
+        // this accumulated position is the only cursor there is. It must move
+        // with the motion; holding the last UIKit report froze it.
+        CGPoint position = CGPointMake(x * scale, y * scale);
+        if (size.height > 0.0) {
+            position.y = size.height * scale - position.y;
         }
-        CGPoint position = self.hasAbsolutePixel
-            ? self.lastAbsolutePixel
-            : CGPointMake(x * scale, y * scale);
         horizon_ios_hardware_mouse_motion(dx, -dy, position.x, position.y);
         return;
     }
+    // Not locked (iPhone never grants the lock, and iPadOS drops it in Split
+    // View): UIKit's absolute reports and GCMouse's deltas both drive the
+    // cursor. Prefer fresh reports; when they stop (the pointer hidden in a
+    // menu, or no hover on this idiom) fall through to the accumulated
+    // position below instead of returning, which left the cursor frozen.
     // Menus: follow the real system pointer while its reports are fresh; those
     // reports already carry the movement to the camera. Only when UIKit has
     // stopped reporting does GCMouse's own delta drive the cursor.
@@ -1542,6 +2137,11 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 static void NCLRNotePointerAtPixel(CGPoint pixel) {
     [NCLRHardwareInput.shared notePointerAtPixel:pixel];
 }
+
+/// Writes the virtual-mouse state to both places a device can hand over: the
+/// startup breadcrumbs (NCLRLog) and the engine's stderr, which is redirected
+/// to Documents/engine.log while the game runs.
+
 
 static NSString *NCLRModSwitchesPath(void) {
     return [NCLRDocuments() stringByAppendingPathComponent:@"horizon-mods.txt"];
@@ -1724,7 +2324,9 @@ static NSString *NCLRActiveTouchController(void) {
         preferences.mouseInvertX = NCLRInputFlag(json, @"mouseInvertX");
         preferences.mouseInvertY = NCLRInputFlag(json, @"mouseInvertY");
         preferences.mouseSwapAxes = NCLRInputFlag(json, @"mouseSwapAxes");
-        preferences.mouseSensitivity = NCLRInputSensitivity(json, @"mouseSensitivity", 1.5, 0.5, 5.0);
+        // The editor's slider goes to 10x; a 5.0 ceiling loaded a saved 10x
+        // back as 5x, so the virtual-mouse drag lost half its speed.
+        preferences.mouseSensitivity = NCLRInputSensitivity(json, @"mouseSensitivity", 1.5, 0.5, 10.0);
         [preferences updateMouseMirrors];
         if (!stored) [preferences save];
     });
@@ -1783,6 +2385,9 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
 @property (nonatomic, copy) NSString *touchMode;
 @property (nonatomic, assign) BOOL splitControls;
 @property (nonatomic, assign) BOOL dynamicJoystick;
+/// Drag mode: the shell draws no touch controls and the game takes the pointer
+/// from a draggable pad with left/right buttons instead of taps.
+@property (nonatomic, assign) BOOL virtualMouse;
 @property (nonatomic, assign) NSInteger layoutVersion;
 @property (nonatomic, assign) BOOL leftHanded;
 @property (nonatomic, assign) BOOL joystickSprint;
@@ -1805,6 +2410,10 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
 - (NSString *)addMenuKey:(NSString *)key label:(NSString *)label screen:(NSInteger)screen;
 - (NSString *)labelForCanvasKey:(NSString *)key;
 - (BOOL)isMenuCanvasKey:(NSString *)key;
+/// Whether a touch at `point` (points) lands on a control the game draws for
+/// the current layout. Used to keep the virtual-mouse drag from also turning
+/// the view when the finger starts on the joystick or a button.
+- (BOOL)touchesControlAtPoint:(CGPoint)point inSize:(CGSize)size;
 - (void)resetLayout;
 @end
 
@@ -1866,6 +2475,8 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
     self.touchMode = @"crosshair";
     self.splitControls = NO;
     self.dynamicJoystick = NO;
+    self.virtualMouse = NO;
+    NCLRVirtualMouseMode = NO;
     self.positions = [@{
         NCLRInventoryEscape : @{@"x": @0.057, @"y": @0.066, @"size": @0.092},
         NCLRPauseEscape : @{@"x": @0.057, @"y": @0.066, @"size": @0.092},
@@ -1910,6 +2521,11 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
     if ([dynamic isKindOfClass:[NSNumber class]]) {
         self.dynamicJoystick = dynamic.boolValue;
     }
+    NSNumber *virtualMouse = json[@"virtualMouse"];
+    if ([virtualMouse isKindOfClass:[NSNumber class]]) {
+        self.virtualMouse = virtualMouse.boolValue;
+    }
+    NCLRVirtualMouseMode = self.virtualMouse;
     NSNumber *left = json[@"leftHanded"];
     if ([left isKindOfClass:[NSNumber class]]) self.leftHanded = left.boolValue;
     NSNumber *joystickSprint = json[@"joystickSprint"];
@@ -2077,6 +2693,36 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
     return self.bindings[key] ?: key;
 }
 
+- (BOOL)touchesControlAtPoint:(CGPoint)point inSize:(CGSize)size {
+    if (size.width < 1.0 || size.height < 1.0) return NO;
+    CGFloat scale = MAX(0.5, MIN(2.0, self.buttonSize));
+    // A dynamic joystick may be started anywhere in its half of the lower
+    // screen, while the saved `move` rect only names its resting place.
+    BOOL joystickSide = self.leftHanded ? point.x > size.width * 0.5
+                                       : point.x < size.width * 0.5;
+    if (self.dynamicJoystick && joystickSide && point.y > size.height * 0.35) {
+        return YES;
+    }
+    for (NSString *key in self.positions) {
+        if ([self.hiddenKeys containsObject:key] || [self.deletedKeys containsObject:key]) continue;
+        if (NCLRIsMenuKey(key)) continue;
+        NSDictionary *position = self.positions[key];
+        if (![position isKindOfClass:NSDictionary.class]) continue;
+        CGFloat x = [position[@"x"] doubleValue];
+        CGFloat y = [position[@"y"] doubleValue];
+        CGFloat side = [position[@"size"] doubleValue];
+        CGFloat width = [position[@"width"] doubleValue];
+        if (width <= 0.0) width = side;
+        CGFloat w = MAX(width, side) * size.height * scale;
+        CGFloat h = side * size.height * scale;
+        CGFloat cx = (self.leftHanded ? 1.0 - x : x) * size.width;
+        CGFloat cy = y * size.height;
+        CGRect box = CGRectInset(CGRectMake(cx - w * 0.5, cy - h * 0.5, w, h), -6.0, -6.0);
+        if (CGRectContainsPoint(box, point)) return YES;
+    }
+    return NO;
+}
+
 - (void)resetLayout {
     [self.deletedKeys removeAllObjects];
     [self.menuKeys removeAllObjects];
@@ -2174,6 +2820,7 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
         @"touchMode" : self.touchMode ?: @"crosshair",
         @"splitControls" : @(self.splitControls),
         @"dynamicJoystick" : @(self.dynamicJoystick),
+        @"virtualMouse" : @(self.virtualMouse),
         @"leftHanded" : @(self.leftHanded),
         @"joystickSprint" : @(self.joystickSprint),
         @"sensitivity" : @(self.sensitivity),
@@ -2193,6 +2840,200 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
                                                    options:NSJSONWritingPrettyPrinted
                                                      error:error];
     return data && [data writeToFile:self.path options:NSDataWritingAtomic error:error];
+}
+@end
+
+static void NCLRVirtualMouseLog(NSString *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:arguments];
+    va_end(arguments);
+    NCLRLog(@"virtual mouse: %@", message);
+    fprintf(stderr, "NCLR virtual mouse: %s\n", message.UTF8String);
+    fflush(stderr);
+}
+
+@implementation NCLRVirtualMouse
+
+// Drag mode ("virtual mouse"): a one-finger drag moves the game's cursor and
+// turns the view, while the game's normal on-screen mapping stays visible and
+// keeps every touch. It is not an overlay: the recognizer is on the game's
+// window and `cancelsTouchesInView = NO`, so the joystick, buttons and the
+// built-in look area still receive the same finger. A drag that starts on one
+// of those controls leaves the camera to the game; a drag in the look area is
+// sent here and the engine suppresses its own look for that finger, so the
+// view turns exactly once.
++ (instancetype)shared {
+    static NCLRVirtualMouse *mouse;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ mouse = [[NCLRVirtualMouse alloc] init]; });
+    return mouse;
+}
+
+- (void)start {
+    if (!NCLRVirtualMouseMode) {
+        [self stop];
+        return;
+    }
+    NCLRVirtualMouseLog(@"start");
+    self.cameraDrag = NO;
+    horizon_ios_set_virtual_mouse(0);
+    if (self.attachTimer) return;
+    self.attachTimer = [NSTimer timerWithTimeInterval:0.5
+                                               target:self
+                                             selector:@selector(attach)
+                                             userInfo:nil
+                                              repeats:YES];
+    [NSRunLoop.mainRunLoop addTimer:self.attachTimer forMode:NSRunLoopCommonModes];
+    [self attach];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [weakSelf attach];
+    });
+}
+
+- (void)refresh {
+    if (NCLRVirtualMouseMode) {
+        [self start];
+    } else {
+        [self stop];
+    }
+}
+
+- (void)stop {
+    [self.attachTimer invalidate];
+    self.attachTimer = nil;
+    if (self.pan) {
+        [self.pan.view removeGestureRecognizer:self.pan];
+        self.pan = nil;
+    }
+    self.hostWindow = nil;
+    self.gameView = nil;
+    self.cameraDrag = NO;
+    horizon_ios_set_virtual_mouse(0);
+}
+
+/// The winit view of the game in a visible window. A previous run's window
+/// stays in the scene after Quit Game but hidden, so it must not win.
+- (UIView *)gameView {
+    UIView *game = NCLRFindGameView(NCLRGameWindow());
+    if (game) return game;
+    UIView *fallback = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
+            if (candidate.hidden || candidate.alpha < 0.01) continue;
+            UIView *found = NCLRFindGameView(candidate);
+            if (!found) continue;
+            if (candidate.isKeyWindow) return found;
+            if (!fallback) fallback = found;
+        }
+    }
+    return fallback;
+}
+
+- (void)attach {
+    if (!NCLRVirtualMouseMode) {
+        [self stop];
+        return;
+    }
+    UIView *game = [self gameView];
+    static NSInteger misses;
+    UIWindow *window = game.window;
+    if (!game || !window) {
+        if (misses++ % 10 == 0) {
+            NCLRVirtualMouseLog(@"no game view yet (#%ld)", (long)misses);
+        }
+        return;
+    }
+    misses = 0;
+    // A second finger can make a one-touch pan fail without a final callback;
+    // the engine must not stay in "virtual look" once that drag is gone.
+    if (self.cameraDrag && self.pan &&
+        (self.pan.state == UIGestureRecognizerStateEnded ||
+         self.pan.state == UIGestureRecognizerStateCancelled ||
+         self.pan.state == UIGestureRecognizerStateFailed)) {
+        self.cameraDrag = NO;
+        horizon_ios_set_virtual_mouse(0);
+    }
+    if (self.hostWindow == window && self.pan && self.pan.view == window) {
+        self.gameView = game;
+        return;
+    }
+    if (self.pan.view) [self.pan.view removeGestureRecognizer:self.pan];
+    self.pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panned:)];
+    self.pan.maximumNumberOfTouches = 1;
+    // The game's touch layer must still see every finger. This is what keeps
+    // the joystick, buttons and drag-to-look alive beside the cursor.
+    self.pan.cancelsTouchesInView = NO;
+    self.pan.delegate = self;
+    [window addGestureRecognizer:self.pan];
+    self.hostWindow = window;
+    self.gameView = game;
+    NCLRVirtualMouseLog(@"attached window=%@ view=%@ bounds=%.0fx%.0f hostScale=%.2f screenScale=%.2f pixelScale=%.2f",
+                        NSStringFromClass(window.class), NSStringFromClass(game.class),
+                        game.bounds.size.width, game.bounds.size.height,
+                        game.contentScaleFactor,
+                        (window.screen ?: UIScreen.mainScreen).scale,
+                        [self pixelScaleForView:game]);
+}
+
+/// Pixels per point in the game view's coordinate space. The surface is in
+/// physical pixels (the engine logged 2622x1206 for an 874x402-point view), so
+/// the screen scale is the authority; a winit view may report 1 even on 3x.
+- (CGFloat)pixelScaleForView:(UIView *)view {
+    UIScreen *screen = view.window.screen ?: UIScreen.mainScreen;
+    if (screen.scale > 0.0) return screen.scale;
+    CGFloat host = view.contentScaleFactor;
+    return host > 0.0 ? host : 1.0;
+}
+
+/// The keyboard's own text view is not a game drag.
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+       shouldReceiveTouch:(UITouch *)touch {
+    (void)gestureRecognizer;
+    if ([touch.view isKindOfClass:UITextView.class]) return NO;
+    return YES;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    (void)gestureRecognizer;
+    (void)other;
+    return YES;
+}
+
+- (void)panned:(UIPanGestureRecognizer *)pan {
+    UIView *view = self.gameView ?: pan.view;
+    if (!view) return;
+    CGSize size = view.bounds.size;
+    if (size.width < 1.0 || size.height < 1.0) return;
+    CGPoint point = [pan locationInView:view];
+    CGPoint translation = [pan translationInView:view];
+    [pan setTranslation:CGPointZero inView:view];
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        // A drag from the joystick or a button belongs to that control: leave
+        // the camera alone, or every forward push would also turn the view.
+        BOOL control = [NCLRKeymap.shared touchesControlAtPoint:point inSize:size];
+        self.cameraDrag = !control;
+        horizon_ios_set_virtual_mouse(self.cameraDrag ? 1 : 0);
+        NCLRVirtualMouseLog(@"drag began control=%d camera=%d at %.0f,%.0f",
+                            control, self.cameraDrag, point.x, point.y);
+    }
+    BOOL ending = pan.state == UIGestureRecognizerStateEnded ||
+                  pan.state == UIGestureRecognizerStateCancelled ||
+                  pan.state == UIGestureRecognizerStateFailed;
+    CGFloat scale = [self pixelScaleForView:view];
+    CGFloat sensitivity = NCLRMouseSensitivity;
+    CGFloat dx = self.cameraDrag ? translation.x * scale * sensitivity : 0.0;
+    CGFloat dy = self.cameraDrag ? translation.y * scale * sensitivity : 0.0;
+    CGPoint pixel = CGPointMake(point.x * scale, (size.height - point.y) * scale);
+    horizon_ios_hardware_mouse_motion(dx, -dy, pixel.x, pixel.y);
+    if (ending) {
+        horizon_ios_set_virtual_mouse(0);
+        self.cameraDrag = NO;
+    }
 }
 @end
 
@@ -3873,6 +4714,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     unsetenv("HORIZON_IOS_TOUCH_CONTROLLER");
     NCLRLog(@"engine returned %d", result);
     [[NCLRHardwareInput shared] stop];
+    NCLRHideGameWindows();
     [NCLRGyro.shared stop];
     [display invalidate];
     unsetenv("HORIZON_SESSION_FILE");
@@ -4755,18 +5597,26 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
                                         target:self
                                         action:@selector(close)];
     NSArray<NSArray<NSString *> *> *rows = @[
-        @[@"Esc", @"1", @"2", @"3", @"4", @"5", @"6", @"7", @"8", @"9"],
-        @[@"Tab", @"Q", @"W", @"E", @"R", @"T", @"Y", @"U", @"I", @"O", @"P"],
-        @[@"Shift", @"A", @"S", @"D", @"F", @"G", @"H", @"J", @"K", @"L"],
-        @[@"Ctrl", @"Z", @"X", @"C", @"V", @"B", @"N", @"M"],
-        @[@"键盘", @"Space", @"F1", @"F3", @"F5", @"F"],
+        @[@"Esc", @"F1", @"F2", @"F3", @"F4", @"F5", @"F6", @"F7"],
+        @[@"F8", @"F9", @"F10", @"F11", @"F12", @"PrtSc", @"Pause"],
+        @[@"`", @"1", @"2", @"3", @"4", @"5", @"6", @"7", @"8", @"9", @"0", @"-", @"="],
+        @[@"Tab", @"Q", @"W", @"E", @"R", @"T", @"Y", @"U", @"I", @"O", @"P", @"[", @"]", @"\\"],
+        @[@"CapsLock", @"A", @"S", @"D", @"F", @"G", @"H", @"J", @"K", @"L", @";", @"'", @"Enter"],
+        @[@"Shift", @"Z", @"X", @"C", @"V", @"B", @"N", @"M", @",", @".", @"/", @"ShiftRight"],
+        @[@"Ctrl", @"Alt", @"Space", @"CtrlRight", @"AltRight", @"键盘"],
+        @[@"Insert", @"Delete", @"Home", @"End", @"PageUp", @"PageDown"],
+        @[@"ArrowUp", @"ArrowDown", @"ArrowLeft", @"ArrowRight"],
         @[@"MouseLeft", @"MouseRight", @"MouseMiddle"],
     ];
+    UIScrollView *scroll = [[UIScrollView alloc] init];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    scroll.alwaysBounceVertical = YES;
+    [self.view addSubview:scroll];
     UIStackView *stack = [[UIStackView alloc] init];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 7.0;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:stack];
+    [scroll addSubview:stack];
     for (NSArray<NSString *> *row in rows) {
         UIStackView *line = [[UIStackView alloc] init];
         line.axis = UILayoutConstraintAxisHorizontal;
@@ -4778,6 +5628,8 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
             [key setTitle:name forState:UIControlStateNormal];
             [key setTitleColor:NCLRColor(0.95, 0.95, 0.95, 1.0) forState:UIControlStateNormal];
             key.titleLabel.font = [UIFont monospacedSystemFontOfSize:13.0 weight:UIFontWeightSemibold];
+            key.titleLabel.adjustsFontSizeToFitWidth = YES;
+            key.titleLabel.minimumScaleFactor = 0.6;
             key.backgroundColor = NCLRRaisedSurface();
             key.layer.cornerRadius = 8.0;
             [key.heightAnchor constraintEqualToConstant:44.0].active = YES;
@@ -4787,9 +5639,15 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
         [stack addArrangedSubview:line];
     }
     [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:12.0],
-        [stack.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-12.0],
-        [stack.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:14.0],
+        [scroll.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:12.0],
+        [scroll.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-12.0],
+        [scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:14.0],
+        [scroll.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-12.0],
+        [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
+        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
+        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
     ]];
 }
 
@@ -4817,6 +5675,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 @property (nonatomic, strong) UISegmentedControl *presetControl;
 @property (nonatomic, strong) UISegmentedControl *styleControl;
 @property (nonatomic, strong) UISwitch *leftHandedSwitch;
+@property (nonatomic, strong) UISwitch *virtualMouseSwitch;
 @property (nonatomic, strong) UISwitch *joystickSprintSwitch;
 @property (nonatomic, strong) UISlider *sensitivitySlider;
 @property (nonatomic, strong) UILabel *sensitivityValue;
@@ -5441,6 +6300,17 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
         @[dynamicLabel, dynamicSpacer, self.dynamicSwitch]];
     dynamicRow.axis = UILayoutConstraintAxisHorizontal;
     dynamicRow.alignment = UIStackViewAlignmentCenter;
+    UILabel *virtualLabel = [self label:@"虚拟鼠标（拖动）" size:12.0 weight:UIFontWeightSemibold
+                                 color:NCLRColor(0.94, 0.94, 0.94, 1.0)];
+    self.virtualMouseSwitch = [[UISwitch alloc] init];
+    self.virtualMouseSwitch.on = NCLRKeymap.shared.virtualMouse;
+    [self.virtualMouseSwitch addTarget:self action:@selector(virtualMouseChanged:)
+                      forControlEvents:UIControlEventValueChanged];
+    UIView *virtualSpacer = [[UIView alloc] init];
+    UIStackView *virtualRow = [[UIStackView alloc] initWithArrangedSubviews:
+        @[virtualLabel, virtualSpacer, self.virtualMouseSwitch]];
+    virtualRow.axis = UILayoutConstraintAxisHorizontal;
+    virtualRow.alignment = UIStackViewAlignmentCenter;
     UILabel *leftLabel = [self label:@"左手模式" size:12.0 weight:UIFontWeightSemibold
                                color:NCLRColor(0.94, 0.94, 0.94, 1.0)];
     self.leftHandedSwitch = [[UISwitch alloc] init];
@@ -5536,7 +6406,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
                 forControlEvents:UIControlEventValueChanged];
     UIStackView *settings = [[UIStackView alloc] initWithArrangedSubviews:
         @[self.styleControl, self.sizeRow, opacityRow,
-          self.modeControl, dynamicRow, leftRow, sprintRow, sensitivityRow, deadzoneRow, sprintButtonRow, iconLabelsRow]];
+          self.modeControl, dynamicRow, virtualRow, leftRow, sprintRow, sensitivityRow, deadzoneRow, sprintButtonRow, iconLabelsRow]];
     settings.axis = UILayoutConstraintAxisVertical;
     settings.spacing = 8.0;
     settings.hidden = YES;
@@ -6428,6 +7298,20 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 - (void)dynamicChanged:(UISwitch *)sender {
 }
 
+- (void)virtualMouseChanged:(UISwitch *)sender {
+    (void)sender;
+    NCLRKeymap.shared.virtualMouse = self.virtualMouseSwitch.on;
+    NCLRVirtualMouseMode = self.virtualMouseSwitch.on;
+    [NCLRKeymap.shared save];
+    // Take effect immediately instead of only on the next launch: the switch
+    // is in the touch editor, which can be opened while a game is running in
+    // another session of the same app on iPad.
+    [NCLRVirtualMouse.shared refresh];
+    if (NCLRHardwareInput.shared.running) {
+        [NCLRHardwareInput.shared refreshDevices];
+    }
+}
+
 - (void)editKeyboardOverlay {
     NCLRKeymap *keys = NCLRKeymap.shared;
     [keys.hiddenKeys removeObject:@"keyboard"];
@@ -6556,6 +7440,8 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     NCLRKeymap.shared.touchMode = @[@"crosshair", @"tap", @"dpad", @"dpad"][mode];
     NCLRKeymap.shared.splitControls = mode == 3;
     NCLRKeymap.shared.dynamicJoystick = self.dynamicSwitch.on;
+    NCLRKeymap.shared.virtualMouse = self.virtualMouseSwitch.on;
+    NCLRVirtualMouseMode = self.virtualMouseSwitch.on;
     NCLRKeymap.shared.leftHanded = self.leftHandedSwitch.on;
     NCLRKeymap.shared.joystickSprint = self.joystickSprintSwitch.on;
     NCLRKeymap.shared.sensitivity = self.sensitivitySlider.value;
@@ -6564,6 +7450,10 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     NCLRKeymap.shared.buttonStyle = self.styleControl.selectedSegmentIndex;
     NCLRKeymap.shared.iconLabels = self.iconLabelsSwitch.on;
     [NCLRKeymap.shared save];
+    [NCLRVirtualMouse.shared refresh];
+    if (NCLRHardwareInput.shared.running) {
+        [NCLRHardwareInput.shared refreshDevices];
+    }
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"已保存"
                                                                    message:[NSString stringWithFormat:
                                                                     @"触控界面已写入：\n%@", NCLRKeymap.shared.path]

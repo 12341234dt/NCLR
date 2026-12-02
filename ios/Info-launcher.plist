@@ -105,6 +105,8 @@
 		<integer>1</integer>
 		<integer>2</integer>
 	</array>
+	<key>UIApplicationSupportsIndirectInputEvents</key>
+	<true/>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>UILaunchScreen</key>

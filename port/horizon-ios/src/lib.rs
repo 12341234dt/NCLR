@@ -7,8 +7,15 @@ use mod_api::__private::game::Fields;
 use std::ffi::{CStr, CString, c_char};
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 static DIAGNOSTICS: OnceLock<CString> = OnceLock::new();
+
+/// The engine's process-wide installs happen once. Quit Game ends a run, not
+/// the app, so a second launch must not redo them: they would fail with
+/// "already installed" and the shell would report that the engine refused to
+/// start.
+static ENGINE_INSTALLED: AtomicBool = AtomicBool::new(false);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_add_motion(x: f64, y: f64) {
@@ -130,6 +137,59 @@ pub extern "C" fn horizon_ios_set_text_input_hooks(
     let _ = (begin, end);
 }
 
+/// The shell's GameController state: the same `PadState` the touch controls
+/// inject, so a controller drives the engine's existing pad handling.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_gamepad(
+    buttons: u32,
+    lx: f32,
+    ly: f32,
+    rx: f32,
+    ry: f32,
+    lt: f32,
+    rt: f32,
+) {
+    // 适配 keeps the touch line's engine overlay: it has no controller/virtual
+    // mouse hook yet, so these ABI calls stay inert until that overlay is
+    // rebased (the shell side is already here).
+    let _ = (buttons, lx, ly, rx, ry, lt, rt);
+}
+
+/// Whether the shell currently has a controller attached. A connected pad
+/// keeps injecting its state (idle included), so the engine reads releases
+/// from the same device instead of falling back to the touch controls between
+/// two presses.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_gamepad_connected(connected: i32) {
+    let _ = connected;
+}
+
+/// The controller family the shell detected: 0 unknown, 1 Xbox, 2 PlayStation,
+/// 3 Nintendo. These choose the glyphs and, for a Nintendo pad, whether its
+/// face buttons are read by their printed letters.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_gamepad_style(style: i32) {
+    let _ = style;
+}
+
+/// The shell's virtual-mouse drag is active: one finger is turning the view.
+/// The touch layer leaves that finger's look to the shell's own motion.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_set_virtual_mouse(active: i32) {
+    let _ = active;
+}
+
+/// A touch from the shell's window-level forwarder: id, phase (0 started,
+/// 1 moved, 2 ended, 3 cancelled) and physical pixels. Used when iOS 17/18
+/// does not deliver touches to winit's view itself.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_touch(id: u64, phase: i32, x: f64, y: f64) {
+    #[cfg(target_os = "ios")]
+    winit::platform::ios::send_touch(id, phase.clamp(0, 3) as u8, x, y);
+    #[cfg(not(target_os = "ios"))]
+    let _ = (id, phase, x, y);
+}
+
 /// Returns a NUL-terminated UTF-8 diagnostics string owned by this library.
 ///
 /// The pointer stays valid for the lifetime of the process.
@@ -198,28 +258,31 @@ pub extern "C" fn horizon_ios_run(resources: *const c_char, game_dir: *const c_c
             return 2;
         }
     };
-    if let Err(error) = horizon_engine_slots::install_seal(mod_points::__private::seal) {
-        eprintln!("Horizon: engine seal unavailable: {error}");
-        return 3;
+    if !ENGINE_INSTALLED.load(Ordering::SeqCst) {
+        if let Err(error) = horizon_engine_slots::install_seal(mod_points::__private::seal) {
+            eprintln!("Horizon: engine seal unavailable: {error}");
+            return 3;
+        }
+        if let Err(error) = mod_api::__private::initialize() {
+            eprintln!("Horizon: mod instrumentation unavailable: {error}");
+            return 3;
+        }
+        if let Err(error) = horizon_engine_slots::install_platform(horizon_engine_slots::Platform {
+            install_packages: mod_api::__private::install_packages,
+            install_registration_data: mod_api::__private::install_registration_data,
+            install_parts: mod_api::__private::install_parts,
+            profiler_is_enabled: mod_api::__private::profiler::is_enabled,
+            profiler_start: mod_api::__private::profiler::start,
+            profiler_stop: mod_api::__private::profiler::stop,
+            profiler_summary: mod_api::__private::profiler::summary,
+            profiler_firefox_profile: mod_api::__private::profiler::firefox_profile,
+        }) {
+            eprintln!("Horizon: engine platform unavailable: {error}");
+            return 3;
+        }
+        mod_render::render::install();
+        ENGINE_INSTALLED.store(true, Ordering::SeqCst);
     }
-    if let Err(error) = mod_api::__private::initialize() {
-        eprintln!("Horizon: mod instrumentation unavailable: {error}");
-        return 3;
-    }
-    if let Err(error) = horizon_engine_slots::install_platform(horizon_engine_slots::Platform {
-        install_packages: mod_api::__private::install_packages,
-        install_registration_data: mod_api::__private::install_registration_data,
-        install_parts: mod_api::__private::install_parts,
-        profiler_is_enabled: mod_api::__private::profiler::is_enabled,
-        profiler_start: mod_api::__private::profiler::start,
-        profiler_stop: mod_api::__private::profiler::stop,
-        profiler_summary: mod_api::__private::profiler::summary,
-        profiler_firefox_profile: mod_api::__private::profiler::firefox_profile,
-    }) {
-        eprintln!("Horizon: engine platform unavailable: {error}");
-        return 3;
-    }
-    mod_render::render::install();
     horizon_client::entry::start(
         horizon_mod_package::runtime::Runtime::default(),
         |_, launch| {
