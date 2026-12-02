@@ -426,6 +426,32 @@ static void NCLRLog(NSString *format, ...) {
     }
 }
 
+/// The game and whatever the system already plays — Apple Music, a
+/// picture-in-picture video — share one output. A plain playback session
+/// interrupts them as soon as the engine starts, and a picture-in-picture
+/// player pauses with the interruption, so the session is activated mixable.
+/// `NCLRGameAudioActive` lets interruption recovery re-arm that session only
+/// while the game runs instead of waking a silent session up in the launcher.
+static BOOL NCLRGameAudioActive = NO;
+
+static void NCLRConfigureAudioSessionForMixing(void) {
+    AVAudioSession *audio = AVAudioSession.sharedInstance;
+    NSError *error = nil;
+    if (![audio setCategory:AVAudioSessionCategoryPlayback
+                withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                      error:&error]) {
+        NCLRLog(@"audio: mixable playback refused: %@", error.localizedDescription);
+        error = nil;
+        [audio setCategory:AVAudioSessionCategoryPlayback error:&error];
+        if (error) NCLRLog(@"audio: playback refused: %@", error.localizedDescription);
+    }
+    [audio setMode:AVAudioSessionModeDefault error:NULL];
+    error = nil;
+    if (![audio setActive:YES error:&error]) {
+        NCLRLog(@"audio: activation refused: %@", error.localizedDescription);
+    }
+}
+
 static char NCLRCrashLogPath[PATH_MAX];
 
 /// Async-signal-safe enough for a last word: the path was copied at install
@@ -3797,9 +3823,8 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     BOOL highRefresh = screenLimit >= 120 && !NSProcessInfo.processInfo.isLowPowerModeEnabled;
     setenv("HORIZON_IOS_FPS", highRefresh ? "120" : "60", 1);
     unsetenv("HORIZON_NO_AUDIO");
-    AVAudioSession *audio = AVAudioSession.sharedInstance;
-    [audio setCategory:AVAudioSessionCategoryPlayback error:nil];
-    [audio setActive:YES error:nil];
+    NCLRGameAudioActive = YES;
+    NCLRConfigureAudioSessionForMixing();
     setenv("HORIZON_NO_DISCORD", "1", 1);
     // This call starts winit only now. The patched winit attaches to the
     // already-running UIApplication and drives its loop without a second
@@ -3852,7 +3877,12 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [display invalidate];
     unsetenv("HORIZON_SESSION_FILE");
     [files removeItemAtPath:sessionPath error:nil];
-    [audio setActive:NO error:nil];
+    NCLRGameAudioActive = NO;
+    // Hand the output back so a player that was paused by the game (Apple
+    // Music, a picture-in-picture video) can resume the moment it closes.
+    [[AVAudioSession sharedInstance] setActive:NO
+                                   withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+                                         error:nil];
     launcherWindow.userInteractionEnabled = YES;
     [launcherWindow makeKeyAndVisible];
     if (result != 0) [self showLaunchError:@"引擎未接受启动请求，请重新登录或重新启动应用。"];
@@ -8237,6 +8267,14 @@ static void NCLRWarmUpNetwork(void) {
         [[NCLRLocalNetworkPermission shared] askOnFirstLaunch];
     });
 }
+
+// Returning from the background leaves the session deactivated on some
+// devices; the game's output is silent until it is activated again. Activating
+// the mixable category here does not take the output from another player.
+- (void)sceneDidBecomeActive:(UIScene *)scene {
+    if (!NCLRGameAudioActive) return;
+    NCLRConfigureAudioSessionForMixing();
+}
 @end
 
 @interface NCLRAppDelegate : UIResponder <UIApplicationDelegate>
@@ -8377,6 +8415,13 @@ static void NCLRTextInputEndHook(void) {
     NCLRLog(@"launch iOS %@ model %@", UIDevice.currentDevice.systemVersion,
             UIDevice.currentDevice.model);
     horizon_ios_set_text_input_hooks(NCLRTextInputBeginHook, NCLRTextInputEndHook);
+    // A call or Siri interrupts the mixable session; when the system says the
+    // game may resume, re-arm the same category so the engine gets its output
+    // back without taking Apple Music or a picture-in-picture player down.
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(audioSessionInterrupted:)
+                                               name:AVAudioSessionInterruptionNotification
+                                             object:nil];
     if ([NCLRActiveTouchController() isEqualToString:@"touchpad"] &&
         ![NSFileManager.defaultManager fileExistsAtPath:NCLRTouchpadPath()]) {
         NSError *error = nil;
@@ -8400,6 +8445,15 @@ static void NCLRTextInputEndHook(void) {
     } else {
         completionHandler();
     }
+}
+
+- (void)audioSessionInterrupted:(NSNotification *)note {
+    if (!NCLRGameAudioActive) return;
+    NSNumber *type = note.userInfo[AVAudioSessionInterruptionTypeKey];
+    if (type.unsignedIntegerValue != AVAudioSessionInterruptionTypeEnded) return;
+    NSNumber *options = note.userInfo[AVAudioSessionInterruptionOptionKey];
+    if (!(options.unsignedIntegerValue & AVAudioSessionInterruptionOptionShouldResume)) return;
+    NCLRConfigureAudioSessionForMixing();
 }
 @end
 
