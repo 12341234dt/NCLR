@@ -1536,14 +1536,16 @@ static BOOL NCLRNeedsTouchBridge(void) {
     [NCLRVirtualMouse.shared attach];
     GCKeyboard *keyboard = GCKeyboard.coalescedKeyboard;
     // `GCMouse.current` can name a mouse the system has no real reports for
-    // (iOS 17/18 on iPhone reports one in some configurations). A mouse only
-    // counts when it is in the connected list, or when it has actually
-    // produced movement/buttons; otherwise the touch controls would be
-    // disabled on a device the player is trying to tap.
-    GCMouse *mouse = GCMouse.mice.firstObject;
-    if (!mouse && self.sawMouseEvent) {
-        mouse = GCMouse.current;
-    }
+    // (iOS 17/18 on iPhone reports one in some configurations), so it only
+    // *counts* as a pointer once it produced a report. It still has to be
+    // attached before then: on iPhone `GCMouse.mice` can stay empty while
+    // current is the real device, and waiting for a first report meant its
+    // handlers were never installed — the mouse moved the view through hover
+    // only, its left/right buttons did nothing and the game's cursor trailed
+    // the system pointer.
+    GCMouse *listedMouse = GCMouse.mice.firstObject;
+    BOOL realMouse = listedMouse != nil || self.sawMouseEvent;
+    GCMouse *mouse = listedMouse ?: GCMouse.current;
     self.keyboardMissTicks = keyboard ? 0 : self.keyboardMissTicks + 1;
     self.mouseMissTicks = mouse ? 0 : self.mouseMissTicks + 1;
     // A Bluetooth device can briefly drop off GameController while it rekeys.
@@ -1564,7 +1566,7 @@ static BOOL NCLRNeedsTouchBridge(void) {
         [self attachMouse:wantedMouse];
     }
     BOOL hasKeyboard = self.keyboard != nil;
-    BOOL hasMouse = self.mouse != nil;
+    BOOL hasMouse = realMouse;
     // Touch must survive a hardware keyboard *and* a mouse. An iPad with a
     // Smart/Magic Keyboard or a trackpad reports a GCMouse, and the old rule
     // ("a mouse removes the touch UI") then ignored every finger: that is the
