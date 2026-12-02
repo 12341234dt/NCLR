@@ -2117,13 +2117,13 @@ static void NCLRHideGameWindows(void) {
         return;
     }
     // Not locked (iPhone never grants the lock, and iPadOS drops it in Split
-    // View): UIKit's absolute reports and GCMouse's deltas both drive the
-    // cursor. Prefer fresh reports; when they stop (the pointer hidden in a
-    // menu, or no hover on this idiom) fall through to the accumulated
-    // position below instead of returning, which left the cursor frozen.
-    // Menus: follow the real system pointer while its reports are fresh; those
-    // reports already carry the movement to the camera. Only when UIKit has
-    // stopped reporting does GCMouse's own delta drive the cursor.
+    // View): UIKit's absolute reports are the pointer itself. GCMouse deltas
+    // are a second, independent integration; when both ran the game's dot and
+    // the system pointer disagreed and the two cursors jumped between
+    // positions. With a real mouse the hover report is the only source.
+    if (self.realMouse && !self.lockHeld) {
+        return;
+    }
     NSTimeInterval now = CFAbsoluteTimeGetCurrent();
     BOOL fresh = self.hasAbsolutePixel && now - self.lastAbsoluteTime < 0.3;
     if (fresh) {
@@ -9275,8 +9275,10 @@ static UIWindow *NCLRIMEKeyWindow(void) {
         view.delegate = self;
         self.textView = view;
     }
-    self.textView.text = @"";
-    self.lastText = @"";
+    // Keep whatever was typed before the keyboard was collapsed: the game's
+    // chat field still holds it, and clearing here made the text view start
+    // from an empty line, so editing (backspace, selection) no longer matched
+    // the text the player saw.
     [window addSubview:self.textView];
     [self.textView becomeFirstResponder];
 }
@@ -9284,8 +9286,6 @@ static UIWindow *NCLRIMEKeyWindow(void) {
 - (void)end {
     [self.textView resignFirstResponder];
     [self.textView removeFromSuperview];
-    self.textView.text = @"";
-    self.lastText = @"";
 }
 
 - (void)textViewDidChange:(UITextView *)textView {
@@ -9328,6 +9328,10 @@ static UIWindow *NCLRIMEKeyWindow(void) {
     if ([text isEqualToString:@"\n"]) {
         horizon_ios_hardware_key(0x28, 1, 0, 0);
         horizon_ios_hardware_key(0x28, 0, 0, 0);
+        // Enter submits the message and closes the chat: the next open starts
+        // a new line. A collapsed keyboard keeps its draft.
+        self.textView.text = @"";
+        self.lastText = @"";
         return NO;
     }
     return YES;
