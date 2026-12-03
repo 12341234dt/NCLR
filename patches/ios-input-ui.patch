@@ -1,5 +1,5 @@
 diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
-index 0c8c7cd..8f641a7 100644
+index 90cc72b..5c3add7 100644
 --- a/crates/horizon-client-render/src/touch.rs
 +++ b/crates/horizon-client-render/src/touch.rs
 @@ -69,6 +69,10 @@ enum Role {
@@ -66,7 +66,7 @@ index 0c8c7cd..8f641a7 100644
              Some((Role::PixelSneakTap { .. }, _)) => self.last_sneak_tap = None,
              _ => {}
          }
-@@ -628,6 +657,38 @@ impl TouchControls {
+@@ -636,6 +665,38 @@ impl TouchControls {
          let swipe_through = control.is_some_and(|c| {
              c != Control::Move && self.settings.swipe_buttons.contains(&(c as usize))
          });
@@ -105,7 +105,7 @@ index 0c8c7cd..8f641a7 100644
          if self.settings.experimental_pixel_touch && self.settings.dpad()
              && control == Some(Control::Sneak)
              && !self.vertical_movement
-@@ -684,24 +745,23 @@ impl TouchControls {
+@@ -692,24 +753,23 @@ impl TouchControls {
              Some(Control::Offhand) => {
                  self.clicked = true;
                  self.key_events.push((SWAP_HANDS.into(), true));
@@ -139,7 +139,7 @@ index 0c8c7cd..8f641a7 100644
              }
              Some(Control::Keyboard) => {
                  self.keyboard_requested = true;
-@@ -763,6 +823,15 @@ impl TouchControls {
+@@ -771,6 +831,15 @@ impl TouchControls {
  
      /// Lets go of everything: fingers, latched presses, requests.
      pub fn clear(&mut self) {
@@ -155,23 +155,21 @@ index 0c8c7cd..8f641a7 100644
          self.key_events.retain(|(_, down)| !*down);
          let mut pressed = std::mem::take(&mut self.extra_latched);
          pressed.extend(self.fingers.values().filter_map(|(role, _)| match role {
-@@ -776,7 +845,10 @@ impl TouchControls {
+@@ -784,6 +853,8 @@ impl TouchControls {
          self.swipe_fingers.clear();
          self.toggled.clear();
          self.last_sneak_tap = None;
 +        // A screen change must not re-press a latched sneak on the next frame.
 +        self.sneak_toggled = false;
          self.pixel_sneak_latched = false;
-+        self.sneak_toggled = false;
          self.sprint_latched = false;
          self.touchpad_sprint_toggle = None;
-         self.pending = PadState::default();
-@@ -924,6 +996,14 @@ impl TouchControls {
-     /// The controller state the fingers hold right now.
-     pub fn state(&self) -> PadState {
+@@ -938,6 +1009,14 @@ impl TouchControls {
          let mut state = PadState::default();
-+        // The touchpad's 切换 latch keeps the sneak button down (the pad's own
-+        // Press/Release path holds while it is down) until the next double tap.
+         // A legacy keypad's Shift is the same gameplay action as built-in sneak.
+         state.set(Button::RightStick, self.extra_held("Shift"));
++        // The touchpad's latch keeps the sneak button down (the pad's own
++        // Press/Release path holds it) until the next double tap.
 +        if self.sneak_toggled
 +            && self.touchpad_sneak_mode() == Some(touchpad::SneakMode::Toggle)
 +            && self.visible(Control::Sneak)
@@ -181,7 +179,7 @@ index 0c8c7cd..8f641a7 100644
          if self.settings.experimental_pixel_touch
              && self.pixel_sneak_latched
              && !self.vertical_movement
-@@ -994,6 +1074,8 @@ impl TouchControls {
+@@ -1008,6 +1087,8 @@ impl TouchControls {
                      }
                  }
                  Role::Paddle(_) => {},
@@ -324,7 +322,7 @@ index cdf88c0..197e731 100644
          self.touchpad
              .as_ref()
 diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
-index 050e91c..312bf3a 100644
+index 1da1619..4439e31 100644
 --- a/crates/horizon-client/src/entry.rs
 +++ b/crates/horizon-client/src/entry.rs
 @@ -86,18 +86,21 @@ pub(crate) fn take_ios_motion() -> [f64; 2] {
@@ -379,7 +377,7 @@ index 050e91c..312bf3a 100644
  
  #[cfg(target_os = "ios")]
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 856650b..edb00a2 100644
+index 5ba1463..140c557 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -4855,7 +4855,13 @@ impl Game<'_> {
@@ -397,7 +395,7 @@ index 856650b..edb00a2 100644
              self.touch.draw_keyboard_overlay(&mut batch, &self.gui.atlas, bounds);
          }
          batch
-@@ -5346,7 +5352,20 @@ impl Game<'_> {
+@@ -5347,7 +5353,20 @@ impl Game<'_> {
          if show_hud {
              self.draw_pad_guide(&mut batch, guide_from);
          }
@@ -419,7 +417,7 @@ index 856650b..edb00a2 100644
              self.touch.viewport(batch.width as u32, batch.height as u32);
              if !self.default_touch_ui_hidden() || self.touch.has_touchpad() {
                  self.touch.draw(&mut batch, &self.gui.atlas);
-@@ -5359,7 +5378,7 @@ impl Game<'_> {
+@@ -5360,7 +5379,7 @@ impl Game<'_> {
                  );
              }
          }
@@ -428,7 +426,7 @@ index 856650b..edb00a2 100644
              self.draw_pixel_inventory_touch(&mut batch);
          }
          // A visible pointer and back button for touch menus: the finger drags
-@@ -5367,12 +5386,26 @@ impl Game<'_> {
+@@ -5368,12 +5387,26 @@ impl Game<'_> {
          // leaves an inventory or pause screen.
          if self.screen != Screen::Playing {
              let menu_inventory = matches!(self.screen, Screen::Inventory | Screen::Creative);
@@ -457,7 +455,7 @@ index 856650b..edb00a2 100644
                  self.touch.draw_menu_escape(&mut batch, &self.gui.atlas, menu_inventory);
                  let menu_screen = match self.screen {
                      Screen::Inventory | Screen::Creative => Some(0),
-@@ -5383,9 +5416,17 @@ impl Game<'_> {
+@@ -5384,9 +5417,17 @@ impl Game<'_> {
                      self.touch.draw_menu(&mut batch, &self.gui.atlas, menu_screen);
                  }
              }
@@ -479,7 +477,7 @@ index 856650b..edb00a2 100644
                  batch.fill(&self.gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
                  batch.fill(&self.gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));
 diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
-index d63a372..d53db82 100644
+index ba32147..3a9b427 100644
 --- a/crates/horizon-client/src/game/interface/pointer_capture.rs
 +++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
 @@ -203,6 +203,19 @@ impl Game<'_> {
@@ -610,7 +608,7 @@ index 2507236..a913f17 100644
              && let App::Ready(game) = self
              && game.host.default_touch_ui_hidden()
 diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
-index bc24b83..211bbe6 100644
+index 9633b62..b0335c6 100644
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
 @@ -345,6 +345,12 @@ impl Game<'_> {

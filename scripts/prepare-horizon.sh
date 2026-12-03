@@ -99,7 +99,6 @@ touch_patches=(
     wasm-memory
     ios-gamepad
     ios-input-ui
-    ios-attack-indicator
     ios-keymap
     ios-recipe-book
 )
