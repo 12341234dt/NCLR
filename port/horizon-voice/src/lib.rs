@@ -11,6 +11,7 @@ pub mod codec;
 pub mod command;
 pub mod control;
 pub mod crypto;
+pub mod endpoint;
 pub mod envelope;
 pub mod link;
 pub mod mic;

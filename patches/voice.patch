@@ -90,10 +90,10 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..b1c9f4d
+index 0000000..774ce1f
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,262 @@
 +//! Simple Voice Chat client (game/voice): control-plane handshake, the UDP audio
 +//! link, playback through the engine's own mixer, microphone capture, and the
 +//! touch panel's group commands.
@@ -149,7 +149,9 @@ index 0000000..b1c9f4d
 +            Some(secret.voice_host.clone())
 +        };
 +        let Some(host) = host else { return };
-+        let Ok(mut addresses) = (host.as_str(), secret.port as u16).to_socket_addrs() else {
++        // The connect screen may have stored "host:port" or a bare IPv6 literal.
++        let (host, port) = horizon_voice::endpoint::split_host_port(&host, secret.port as u16);
++        let Ok(mut addresses) = (host.as_str(), port).to_socket_addrs() else {
 +            return;
 +        };
 +        let Some(address) = addresses.next() else { return };
