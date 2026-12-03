@@ -10,6 +10,7 @@
 pub mod control;
 pub mod crypto;
 pub mod envelope;
+pub mod link;
 pub mod packet;
 
 /// SVC 的客户端兼容版本号（`RequestSecretPacket` 里那个 int）。
