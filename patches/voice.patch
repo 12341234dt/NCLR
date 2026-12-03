@@ -62,11 +62,11 @@ index b1a918f..f016a8c 100644
              C::CustomPayload(p) if p.channel == horizon_client::datapack_net::CHANNEL => {
                  horizon_client::datapack_net::accept_chunk(&p.data)?;
              }
-diff --git a/crates/horizon-client/src/game/voice.rs b/crates/horizon-client/src/game/voice.rs
+diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
 index 0000000..996847f
 --- /dev/null
-+++ b/crates/horizon-client/src/game/voice.rs
++++ b/crates/horizon-client/src/game/voice/mod.rs
 @@ -0,0 +1,26 @@
 +//! Simple Voice Chat client (game/voice.rs): control-plane handshake, then the
 +//! UDP audio link. The wire format lives in the `horizon-voice` crate.
