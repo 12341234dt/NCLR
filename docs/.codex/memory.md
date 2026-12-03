@@ -17,6 +17,8 @@ Last reviewed 2026-12-03
 - 完整启动器的 Objective-C 和 Swift 分别编译为对象，再由 `swiftc` 链接，Swift 使用 5 语言模式，最低 iOS 15。`scripts/ios-swift-support.sh` 管理 SDK、目标架构和运行库扫描。
 - `scripts/check-launcher-source.sh --compile` 可编译检查混合 UI，`scripts/verify-launcher-ipa.sh` 检查侧边栏定义、SwiftUI 依赖、运行库和最低系统版本。
 - `ios/main.m` 的并发下载实现不会进入 `ios/main_l1.m` 的产物；功能需要同时检查入口源码和最终 IPA 符号。
+- `ios/NCLRResourceDownloader.m` 用每轮独立的前台会话处理版本信息、JAR、资源索引和对象。以 Mojang HTTPS 元数据建立校验链，BMCLAPI 只提供可验证的文件。缓存中的 26.3 版本信息用官方 SHA-1 复核，六小时内直接复用，刷新失败可使用上次已校验的版本信息。
+- 传输停滞会取消当前请求并有界重试。镜像临时失败时冷却并逐文件回退，按下载主机处理 HTTP 429/503 的等待时间。资源对象继续处理其余文件，再用最多 4 路补下载。验证成功后原子写入缓存，断开或取消后复用已写好的文件。下载回归入口是 `bash scripts/test-resource-downloads.sh`。
 - `scripts/build-launcher.sh` 会在 `dist/` 生成同名 manifest，记录提交、工作区状态、入口和 SHA-256。
 
 - WASM 标准库资源由 `ios/wasm-std/manifest.json` 定义，完整构建入口默认强制校验并打包整个兼容集合。`WASM_STD` 继续支持附加旧单文件。

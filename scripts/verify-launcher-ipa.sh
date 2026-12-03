@@ -55,8 +55,14 @@ PY
 
 # Check the feature methods and Swift bridge among defined symbols, including
 # Swift classes whose private external symbols become local during linking.
+grep -Fq 'downloadSourceChanged:' "$UPLOAD/symbols.txt"
+grep -Fq -- '-[NCLRResourceDownloader fetchResource:' "$UPLOAD/symbols.txt"
 grep -Fq 'downloadConcurrencyChanged:' "$UPLOAD/symbols.txt"
-grep -Fq 'NCLRResourceDownloadConcurrency' "$UPLOAD/symbols.txt"
+# The preference getter may be inlined in the release build.
+strings "$EXECUTABLE" > "$UPLOAD/strings.txt"
+grep -Fxq 'NCLRResourceDownloadConcurrency' "$UPLOAD/strings.txt"
+grep -Fxq 'NCLRResourceUseBMCLAPI' "$UPLOAD/strings.txt"
+grep -Fxq 'bmclapi2.bangbang93.com' "$UPLOAD/strings.txt"
 
 if nclr_uses_touchpad_layout "$SOURCE"; then
     grep -Fq 'NCLRTouchpadEditorController' "$UPLOAD/symbols.txt"

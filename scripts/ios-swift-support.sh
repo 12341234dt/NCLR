@@ -63,6 +63,14 @@ nclr_compile_ios_sources() {
         IOS_LINKER=(xcrun --sdk "$SDK_NAME" swiftc -sdk "$SDK" -target "$IOS_TARGET")
     fi
 
+    if grep -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]+"NCLRResourceDownloader[.]h"' "$source"; then
+        xcrun --sdk "$SDK_NAME" clang \
+            -target "$IOS_TARGET" -isysroot "$SDK" \
+            -fobjc-arc -O2 -I "$ROOT/ios" \
+            -c "$ROOT/ios/NCLRResourceDownloader.m" -o "$objects/NCLRResourceDownloader.o"
+        IOS_OBJECTS+=("$objects/NCLRResourceDownloader.o")
+    fi
+
     if nclr_uses_touchpad_layout "$source"; then
         xcrun --sdk "$SDK_NAME" clang \
             -target "$IOS_TARGET" -isysroot "$SDK" \

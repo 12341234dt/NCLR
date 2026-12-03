@@ -17,8 +17,9 @@ source "$ROOT/scripts/ios-swift-support.sh"
 
 test -f "$MAIN_SOURCE"
 
-grep -q 'assetQueue.maxConcurrentOperationCount = NCLRResourceDownloadConcurrency()' "$MAIN_SOURCE"
+grep -q 'initWithConcurrency:concurrency' "$MAIN_SOURCE"
 grep -q 'downloadConcurrencyChanged:' "$MAIN_SOURCE"
+grep -q 'downloadSourceChanged:' "$MAIN_SOURCE"
 
 if nclr_uses_swift_sidebar "$MAIN_SOURCE"; then
     test -s "$ROOT/ios/NCLRSidebar.swift"
