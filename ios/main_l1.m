@@ -503,14 +503,131 @@ static void NCLRConfigureAudioSessionForVoice(void) {
     }
 }
 
+#pragma mark - Voice group panel
+
+// The touch panel for SVC groups. It never calls the engine: it writes one command
+// line into Documents/config/nclrvoice-cmd.txt, which game/voice reads once a tick
+// (horizon-voice/src/command.rs). That keeps the app and the engine independent.
+static UIWindow *NCLRVoicePanelWindow;
+
+static void NCLRVoiceQueue(NSString *line) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *directory = [NCLRDocuments() stringByAppendingPathComponent:@"config"];
+    [files createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *path = [directory stringByAppendingPathComponent:@"nclrvoice-cmd.txt"];
+    [line writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NCLRLog(@"voice panel: %@", line);
+}
+
+static UIViewController *NCLRVoicePanelController(void) {
+    return NCLRVoicePanelWindow.rootViewController;
+}
+
+static void NCLRVoiceAskCreate(void) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"建组"
+        message:@"组名必填，密码可空" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"组名";
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"密码（可空）";
+        field.secureTextEntry = YES;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"创建" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *action) {
+            NSString *name = alert.textFields.firstObject.text ?: @"";
+            NSString *password = alert.textFields.lastObject.text ?: @"";
+            if (name.length == 0) return;
+            NCLRVoiceQueue([NSString stringWithFormat:@"create %@|%@", name, password]);
+        }]];
+    [NCLRVoicePanelController() presentViewController:alert animated:YES completion:nil];
+}
+
+static void NCLRVoiceAskJoin(void) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"加入组"
+        message:@"输入服务端列出的组名" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"组名";
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"密码（可空）";
+        field.secureTextEntry = YES;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"加入" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *action) {
+            NSString *name = alert.textFields.firstObject.text ?: @"";
+            NSString *password = alert.textFields.lastObject.text ?: @"";
+            if (name.length == 0) return;
+            NCLRVoiceQueue([NSString stringWithFormat:@"join %@|%@", name, password]);
+        }]];
+    [NCLRVoicePanelController() presentViewController:alert animated:YES completion:nil];
+}
+
+static void NCLRVoiceMenu(void) {
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"语音组"
+        message:@"同组的人不受距离限制" preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"建组" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *action) { NCLRVoiceAskCreate(); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"加入" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *action) { NCLRVoiceAskJoin(); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"离开" style:UIAlertActionStyleDestructive
+        handler:^(UIAlertAction *action) { NCLRVoiceQueue(@"leave"); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    UIViewController *controller = NCLRVoicePanelController();
+    sheet.popoverPresentationController.sourceView = controller.view;
+    sheet.popoverPresentationController.sourceRect = controller.view.bounds;
+    [controller presentViewController:sheet animated:YES completion:nil];
+}
+
+static void NCLRVoicePanelShow(BOOL show) {
+    if (!show) {
+        NCLRVoicePanelWindow.hidden = YES;
+        return;
+    }
+    if (NCLRVoicePanelWindow == nil) {
+        UIWindowScene *scene = nil;
+        for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
+            if (![candidate isKindOfClass:UIWindowScene.class]) continue;
+            if (candidate.activationState != UISceneActivationStateForegroundActive) continue;
+            scene = (UIWindowScene *)candidate;
+            break;
+        }
+        if (scene == nil) return;
+        UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene];
+        window.windowLevel = UIWindowLevelStatusBar + 1;
+        window.backgroundColor = UIColor.clearColor;
+        UIViewController *controller = [UIViewController new];
+        controller.view.backgroundColor = UIColor.clearColor;
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+        [button setTitle:@"🎙" forState:UIControlStateNormal];
+        button.titleLabel.font = [UIFont systemFontOfSize:26.0];
+        button.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.35];
+        button.layer.cornerRadius = 26.0;
+        [button addAction:[UIAction actionWithHandler:^(UIAction *action) { NCLRVoiceMenu(); }]
+              forControlEvents:UIControlEventTouchUpInside];
+        [controller.view addSubview:button];
+        CGRect bounds = scene.coordinateSpace.bounds;
+        button.frame = CGRectMake(CGRectGetMaxX(bounds) - 74.0, CGRectGetMinY(bounds) + 74.0, 52.0, 52.0);
+        window.rootViewController = controller;
+        NCLRVoicePanelWindow = window;
+    }
+    NCLRVoicePanelWindow.hidden = NO;
+}
+
 // The voice subsystem calls this when it starts and stops. Exported so the engine, or a native
 // mod through dlsym(RTLD_MAIN_ONLY, "nclr_voice_audio_session"), can switch the session without
 // owning the AVAudioSession code. Does nothing until something calls it.
 void nclr_voice_audio_session(int active) {
     if (active) {
         NCLRConfigureAudioSessionForVoice();
-    } else if (NCLRGameAudioActive) {
-        NCLRConfigureAudioSessionForMixing();
+        NCLRVoicePanelShow(YES);
+    } else {
+        NCLRVoicePanelShow(NO);
+        if (NCLRGameAudioActive) {
+            NCLRConfigureAudioSessionForMixing();
+        }
     }
 }
 
