@@ -379,3 +379,30 @@ mod group_tests {
         }
     }
 }
+#[cfg(test)]
+mod svc_reference_tests {
+    use super::*;
+
+    fn hex(bytes: Vec<u8>) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// 期望值由 SVC 2.6.27+26.3 自己的 `toBytes` 生成（`tools/SvcVectors.java`），
+    /// 不是从我们的实现推导出来的。
+    #[test]
+    fn matches_simple_voice_chat_bytes() {
+        assert_eq!(
+            hex(create_group("squad", Some("1234"), GROUP_TYPE_OPEN).unwrap()),
+            "0573717561640104313233340001"
+        );
+        assert_eq!(
+            hex(create_group("squad", None, GROUP_TYPE_NORMAL).unwrap()),
+            "057371756164000000"
+        );
+        assert_eq!(
+            hex(join_group(0xDEADBEEF_0000_0000_0000_0000_0000_0001, Some("pw")).unwrap()),
+            "deadbeef00000000000000000000000101027077"
+        );
+        assert_eq!(hex(leave_group()), "");
+    }
+}
