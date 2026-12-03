@@ -96,10 +96,10 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..c705b26
+index 0000000..b52b434
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,316 @@
 +//! Simple Voice Chat client (game/voice): control-plane handshake, the UDP audio
 +//! link, playback through the engine's own mixer, microphone capture, and the
 +//! touch panel's group commands.
@@ -174,6 +174,16 @@ index 0000000..c705b26
 +    /// A `voicechat:*` payload from the server.
 +    pub(super) fn voice_payload(&mut self, payload: &CustomPayload) {
 +        eprintln!("[voice] payload {} ({} bytes)", payload.channel, payload.data.len());
++        if payload.channel == horizon_voice::control::channel::SECRET && self.voice_link.is_some()
++        {
++            // A retried request makes the server issue a new key; the old link would keep
++            // sending packets the server can no longer decrypt.
++            eprintln!("[voice] new secret, reconnecting udp");
++            self.voice_link = None;
++            self.voice_decoder = None;
++            self.voice_encoder = None;
++            self.voice_authenticated = false;
++        }
 +        self.voice.on_payload(&payload.channel, &payload.data);
 +    }
 +
