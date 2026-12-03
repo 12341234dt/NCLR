@@ -74,7 +74,7 @@ index 0c8c7cd..7d2b25a 100644
                  Role::Button(Button::RightTrigger) => state.triggers[1] = 1.0,
                  Role::Button(b) => state.set(*b, true),
 diff --git a/crates/horizon-client-render/src/touch/touchpad.rs b/crates/horizon-client-render/src/touch/touchpad.rs
-index cdf88c0..b50f6ff 100644
+index cdf88c0..197e731 100644
 --- a/crates/horizon-client-render/src/touch/touchpad.rs
 +++ b/crates/horizon-client-render/src/touch/touchpad.rs
 @@ -103,6 +103,16 @@ enum Trigger {
@@ -94,10 +94,12 @@ index cdf88c0..b50f6ff 100644
  #[derive(Clone, Copy, Debug, Default, Deserialize)]
  #[serde(rename_all = "lowercase")]
  enum Movement {
-@@ -205,6 +215,8 @@ struct Record {
+@@ -204,7 +214,9 @@ struct Record {
+     #[serde(default)]
      swipe: bool,
      #[serde(default, rename = "showInKeyboardMouseMode")]
-     show_in_keyboard_mouse_mode: bool,
+-    show_in_keyboard_mouse_mode: bool,
++    show_in_keyboard_mouse_mode: Option<bool>,
 +    #[serde(default, rename = "sneakMode")]
 +    sneak_mode: Option<SneakMode>,
  }
@@ -123,7 +125,42 @@ index cdf88c0..b50f6ff 100644
              let builtin = (context == Context::World)
                  .then(|| Control::from_launcher_id(&record.id))
                  .flatten()
-@@ -485,6 +503,24 @@ impl Profile {
+@@ -251,7 +269,9 @@ impl Layout {
+                     Builtin {
+                         geometry: record.geometry,
+                         trigger: record.trigger,
+-                        show_in_keyboard_mouse_mode: record.show_in_keyboard_mouse_mode,
++                        show_in_keyboard_mouse_mode: record
++                            .show_in_keyboard_mouse_mode
++                            .unwrap_or(false),
+                     },
+                 );
+             } else if menu_escape(context, &record.id) {
+@@ -266,7 +286,9 @@ impl Layout {
+                     background: None,
+                     trigger: Trigger::Tap,
+                     swipe: false,
+-                    show_in_keyboard_mouse_mode: record.show_in_keyboard_mouse_mode,
++                    show_in_keyboard_mouse_mode: record
++                        .show_in_keyboard_mouse_mode
++                        .unwrap_or(true),
+                 });
+             } else if record.id.strip_prefix("custom-").is_some_and(uuid)
+                 && let Some(key) = record.key.as_deref()
+@@ -285,7 +307,11 @@ impl Layout {
+                         }),
+                     trigger: record.trigger.unwrap_or_default(),
+                     swipe: record.swipe,
+-                    show_in_keyboard_mouse_mode: record.show_in_keyboard_mouse_mode,
++                    // Placed keys default to visible; the property switch can
++                    // still hide one in keyboard/mouse mode.
++                    show_in_keyboard_mouse_mode: record
++                        .show_in_keyboard_mouse_mode
++                        .unwrap_or(true),
+                 });
+             }
+         }
+@@ -485,6 +511,24 @@ impl Profile {
          &self.layouts[context as usize]
      }
  
@@ -148,7 +185,7 @@ index cdf88c0..b50f6ff 100644
      fn sensitivity(&self) -> f32 {
          self.sensitivity
      }
-@@ -787,6 +823,20 @@ impl TouchControls {
+@@ -787,6 +831,20 @@ impl TouchControls {
          self.touchpad.is_some()
      }
  
