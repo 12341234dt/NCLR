@@ -586,6 +586,29 @@ index d63a372..d53db82 100644
                  if matches!(key, KeyCode::ShiftLeft | KeyCode::ControlLeft) {
                      let slot = usize::from(key == KeyCode::ControlLeft);
                      let action = if down { horizon_client_input::keymapping::KeyAction::Press }
+diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
+index 2507236..a913f17 100644
+--- a/crates/horizon-client/src/game/runtime/loading_screen.rs
++++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
+@@ -747,6 +747,18 @@ impl ApplicationHandler for App {
+                 }
+             }
+         }
++        // The debug switcher is opened by a held F3 touch key. Its touches
++        // belong to the touch layer, not to a menu mouse click: converting
++        // them here dropped the F4 presses and the F3 release, which left the
++        // switcher stuck open with the modifier held.
++        #[cfg(target_os = "ios")]
++        if let WindowEvent::Touch(touch) = &event
++            && let App::Ready(game) = self
++            && game.host.screen == Screen::GameModeSwitcher
++        {
++            game.host.touch_event(event_loop, touch);
++            return;
++        }
+         if matches!(&event, WindowEvent::Touch(_))
+             && let App::Ready(game) = self
+             && game.host.default_touch_ui_hidden()
 diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
 index bc24b83..211bbe6 100644
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
