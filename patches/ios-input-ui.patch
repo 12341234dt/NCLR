@@ -1,5 +1,5 @@
 diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
-index 0c8c7cd..00ac2cb 100644
+index 0c8c7cd..8f641a7 100644
 --- a/crates/horizon-client-render/src/touch.rs
 +++ b/crates/horizon-client-render/src/touch.rs
 @@ -69,6 +69,10 @@ enum Role {
@@ -22,7 +22,33 @@ index 0c8c7cd..00ac2cb 100644
      sprint_latched: bool,
      touchpad_sprint_toggle: Option<bool>,
      aspect: f32,
-@@ -520,6 +526,8 @@ impl TouchControls {
+@@ -254,6 +260,25 @@ impl TouchControls {
+         })
+     }
+ 
++    /// Whether a finger at `point` lands on a control or an extra key; the
++    /// debug switcher only takes those touches, so its background cannot turn
++    /// the camera.
++    pub fn hits_control(&self, point: [f32; 2]) -> bool {
++        if self.control_at(point).is_some() {
++            return true;
++        }
++        let aspect = self.aspect();
++        self.settings
++            .extra_buttons
++            .iter()
++            .enumerate()
++            .any(|(index, _)| {
++                let placement = self.extra_placement(index);
++                !(self.settings.experimental_pixel_touch && placement.center[1] < 0.3)
++                    && layout::contains(placement.rect(aspect), point)
++            })
++    }
++
+     fn moving(&self) -> bool {
+         self.fingers
+             .values()
+@@ -520,6 +545,8 @@ impl TouchControls {
                  self.touchpad_sprint_toggle = Some(self.touchpad_sprint_toggle != Some(true));
              }
              Role::Extra(index) => self.extra_release(index),
@@ -31,7 +57,7 @@ index 0c8c7cd..00ac2cb 100644
              Role::PixelSneakTap { start, since, valid } => {
                  let now = Instant::now();
                  let completed = valid
-@@ -564,6 +572,8 @@ impl TouchControls {
+@@ -564,6 +591,8 @@ impl TouchControls {
          match self.fingers.remove(&id) {
              Some((Role::Move(_), _)) => self.touchpad_sprint_toggle = None,
              Some((Role::Extra(index), _)) => self.extra_release(index),
@@ -40,7 +66,7 @@ index 0c8c7cd..00ac2cb 100644
              Some((Role::PixelSneakTap { .. }, _)) => self.last_sneak_tap = None,
              _ => {}
          }
-@@ -628,6 +638,38 @@ impl TouchControls {
+@@ -628,6 +657,38 @@ impl TouchControls {
          let swipe_through = control.is_some_and(|c| {
              c != Control::Move && self.settings.swipe_buttons.contains(&(c as usize))
          });
@@ -79,7 +105,7 @@ index 0c8c7cd..00ac2cb 100644
          if self.settings.experimental_pixel_touch && self.settings.dpad()
              && control == Some(Control::Sneak)
              && !self.vertical_movement
-@@ -684,24 +726,23 @@ impl TouchControls {
+@@ -684,24 +745,23 @@ impl TouchControls {
              Some(Control::Offhand) => {
                  self.clicked = true;
                  self.key_events.push((SWAP_HANDS.into(), true));
@@ -113,7 +139,7 @@ index 0c8c7cd..00ac2cb 100644
              }
              Some(Control::Keyboard) => {
                  self.keyboard_requested = true;
-@@ -763,6 +804,15 @@ impl TouchControls {
+@@ -763,6 +823,15 @@ impl TouchControls {
  
      /// Lets go of everything: fingers, latched presses, requests.
      pub fn clear(&mut self) {
@@ -129,7 +155,7 @@ index 0c8c7cd..00ac2cb 100644
          self.key_events.retain(|(_, down)| !*down);
          let mut pressed = std::mem::take(&mut self.extra_latched);
          pressed.extend(self.fingers.values().filter_map(|(role, _)| match role {
-@@ -776,7 +826,10 @@ impl TouchControls {
+@@ -776,7 +845,10 @@ impl TouchControls {
          self.swipe_fingers.clear();
          self.toggled.clear();
          self.last_sneak_tap = None;
@@ -140,7 +166,7 @@ index 0c8c7cd..00ac2cb 100644
          self.sprint_latched = false;
          self.touchpad_sprint_toggle = None;
          self.pending = PadState::default();
-@@ -924,6 +977,14 @@ impl TouchControls {
+@@ -924,6 +996,14 @@ impl TouchControls {
      /// The controller state the fingers hold right now.
      pub fn state(&self) -> PadState {
          let mut state = PadState::default();
@@ -155,7 +181,7 @@ index 0c8c7cd..00ac2cb 100644
          if self.settings.experimental_pixel_touch
              && self.pixel_sneak_latched
              && !self.vertical_movement
-@@ -994,6 +1055,8 @@ impl TouchControls {
+@@ -994,6 +1074,8 @@ impl TouchControls {
                      }
                  }
                  Role::Paddle(_) => {},
@@ -353,7 +379,7 @@ index 050e91c..312bf3a 100644
  
  #[cfg(target_os = "ios")]
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 856650b..6c7a308 100644
+index 856650b..edb00a2 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -4855,7 +4855,13 @@ impl Game<'_> {
@@ -387,13 +413,13 @@ index 856650b..6c7a308 100644
 +        // sit under the hardware input, so they hide while it is attached.
 +        let hardware_ui = controller_owns_ui || self.keyboard_mouse_mode();
 +        if !hardware_ui
-+            && self.screen == Screen::Playing
++            && matches!(self.screen, Screen::Playing | Screen::GameModeSwitcher)
 +            && (show_hud || self.ui.hide_gui && self.touch.settings.experimental_pixel_touch)
 +        {
              self.touch.viewport(batch.width as u32, batch.height as u32);
              if !self.default_touch_ui_hidden() || self.touch.has_touchpad() {
                  self.touch.draw(&mut batch, &self.gui.atlas);
-@@ -5359,19 +5378,25 @@ impl Game<'_> {
+@@ -5359,7 +5378,7 @@ impl Game<'_> {
                  );
              }
          }
@@ -402,26 +428,36 @@ index 856650b..6c7a308 100644
              self.draw_pixel_inventory_touch(&mut batch);
          }
          // A visible pointer and back button for touch menus: the finger drags
-         // the cursor, a lift clicks where it sits, and the top-left ESC box
+@@ -5367,12 +5386,26 @@ impl Game<'_> {
          // leaves an inventory or pause screen.
--        if self.screen != Screen::Playing {
-+        if self.screen != Screen::Playing && !hardware_ui {
+         if self.screen != Screen::Playing {
              let menu_inventory = matches!(self.screen, Screen::Inventory | Screen::Creative);
-             if let Some(context) = self.touchpad_menu_context() {
+-            if let Some(context) = self.touchpad_menu_context() {
++            // The debug switcher is opened by a held touch key; the touch layer
++            // above already draws it, so the menu rows do not.
++            if self.screen != Screen::GameModeSwitcher
++                && !hardware_ui
++                && let Some(context) = self.touchpad_menu_context()
++            {
                  self.touch.draw_touchpad(
                      &mut batch, &self.gui.atlas, context,
                      size[0].max(1) as f32 / size[1].max(1) as f32,
                  );
+-            } else if !self.default_touch_ui_hidden() {
 +                // A launcher layout that carries no Escape row otherwise left
 +                // the touch player inside the inventory with no way back: draw
 +                // the stock back button on top of the touchpad.
 +                if !self.touch.touchpad_has_escape(context) {
 +                    self.touch.draw_menu_escape(&mut batch, &self.gui.atlas, menu_inventory);
 +                }
-             } else if !self.default_touch_ui_hidden() {
++            } else if self.screen != Screen::GameModeSwitcher
++                && !hardware_ui
++                && !self.default_touch_ui_hidden()
++            {
                  self.touch.draw_menu_escape(&mut batch, &self.gui.atlas, menu_inventory);
                  let menu_screen = match self.screen {
-@@ -5383,9 +5408,15 @@ impl Game<'_> {
+                     Screen::Inventory | Screen::Creative => Some(0),
+@@ -5383,9 +5416,17 @@ impl Game<'_> {
                      self.touch.draw_menu(&mut batch, &self.gui.atlas, menu_screen);
                  }
              }
@@ -434,6 +470,8 @@ index 856650b..6c7a308 100644
 +            // the native arrow and the game's pointer). Touch always had it;
 +            // with a mouse it is drawn in every screen now, and the shell
 +            // hides the system pointer so only this one remains.
++            // It sits outside the hardware gate on purpose: keyboard/mouse
++            // mode hides the touch controls, not the pointer it replaces.
 +            if !controller_owns_ui
 +                && (!self.keyboard_mouse_mode() || self.gui_takes_touch())
 +            {
@@ -441,10 +479,43 @@ index 856650b..6c7a308 100644
                  batch.fill(&self.gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
                  batch.fill(&self.gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));
 diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
-index d63a372..927e5e6 100644
+index d63a372..d53db82 100644
 --- a/crates/horizon-client/src/game/interface/pointer_capture.rs
 +++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
-@@ -268,6 +268,19 @@ impl Game<'_> {
+@@ -203,6 +203,19 @@ impl Game<'_> {
+         }
+         let started = touch.phase == winit::event::TouchPhase::Started;
+         let ended = touch.phase == winit::event::TouchPhase::Ended;
++        // The debug switcher is opened by a held F3; its background must not
++        // become a look drag or a hotbar press while the held key keeps the
++        // touch layer alive.
++        if self.screen == Screen::GameModeSwitcher {
++            let owned = self.touch.owns_pointer(touch.id as u64);
++            if started && !self.touch.hits_control(point) {
++                self.touch.ignore(touch.id as u64);
++                return;
++            }
++            if !started && !owned {
++                return;
++            }
++        }
+         let hide_default = self.default_touch_ui_hidden();
+         if hide_default {
+             // Only the remaining controls may start a touch in keyboard/mouse mode.
+@@ -224,7 +237,11 @@ impl Game<'_> {
+         // Tapping the hotbar picks its slot. Ask the HUD for its real GUI
+         // geometry: the bar is 182x22 GUI pixels, centred at the bottom, so a
+         // normalized strip is off by the GUI scale and the side margins.
+-        if started && !hide_default && !(self.touch.settings.experimental_pixel_touch && self.ui.hide_gui) {
++        if started
++            && self.screen == Screen::Playing
++            && !hide_default
++            && !(self.touch.settings.experimental_pixel_touch && self.ui.hide_gui)
++        {
+             let gui = horizon_client_render::hud::HudBatch::new(
+                 [width, height],
+                 self.settings.gui_scale_inputs(),
+@@ -268,6 +285,19 @@ impl Game<'_> {
          use horizon_client::keybinds::{key_code, mouse_button};
          let mut attack_clicked = false;
          for (label, down) in self.touch.key_events() {
@@ -464,7 +535,7 @@ index d63a372..927e5e6 100644
              let mouse = match label.as_str() {
                  "MouseLeft" => {
                      attack_clicked |= down;
-@@ -285,11 +298,50 @@ impl Game<'_> {
+@@ -285,11 +315,50 @@ impl Game<'_> {
                  "Esc" => "escape",
                  "Ctrl" => "left.control",
                  "Shift" => "left.shift",
@@ -515,6 +586,23 @@ index d63a372..927e5e6 100644
                  if matches!(key, KeyCode::ShiftLeft | KeyCode::ControlLeft) {
                      let slot = usize::from(key == KeyCode::ControlLeft);
                      let action = if down { horizon_client_input::keymapping::KeyAction::Press }
+diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
+index bc24b83..211bbe6 100644
+--- a/crates/horizon-client/src/game/runtime/window_handler.rs
++++ b/crates/horizon-client/src/game/runtime/window_handler.rs
+@@ -345,6 +345,12 @@ impl Game<'_> {
+             touch.triggers[1] = 0.0;
+             self.pad.inject_state(touch);
+             self.apply_touch_requests();
++        } else if self.screen == Screen::GameModeSwitcher {
++            // The switcher is opened by a held F3 touch key. Clearing the
++            // touches here released F3 every frame and closed the switcher at
++            // once, so keep the fingers (and the held modifier) alive; only
++            // the pad state is dropped.
++            self.pad.inject_state(Default::default());
+         } else {
+             // A screen or overlay (inventory, sign editor, a dialog) owns the
+             // touches. A finger that opened it is still down, and its release
 diff --git a/crates/horizon-client/src/title.rs b/crates/horizon-client/src/title.rs
 index 467cafd..7a5a91d 100644
 --- a/crates/horizon-client/src/title.rs

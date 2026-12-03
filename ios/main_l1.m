@@ -1527,17 +1527,26 @@ static BOOL NCLRNeedsTouchBridge(void) {
     UIWindow *window = NCLRGameWindow();
     if (!window) return;
     UIView *game = NCLRFindGameView(window);
-    if (!game) game = window;
+    // The recognizer lives on the view the finger actually hits. A window
+    // gesture can miss the touch on iOS 17/18 (the window need not be key and
+    // the scene may nest winit's view); the view is in the hit-test chain.
+    UIView *target = game ?: window;
     window.userInteractionEnabled = YES;
+    target.userInteractionEnabled = YES;
+    target.multipleTouchEnabled = YES;
+    if (!window.isKeyWindow) {
+        [window makeKeyWindow];
+        NCLRLog(@"touch bridge: made the game window key");
+    }
     if (self.touchForwarder && self.touchForwarderWindow == window &&
-        self.touchForwarder.view == window) {
-        self.touchForwarder.gameView = game;
+        self.touchForwarder.view == target) {
+        self.touchForwarder.gameView = target;
         return;
     }
     [self removeTouchBridge];
     NCLRTouchForwarder *forwarder =
         [[NCLRTouchForwarder alloc] initWithTarget:nil action:nil];
-    forwarder.gameView = game;
+    forwarder.gameView = target;
     forwarder.cancelsTouchesInView = YES;
     // Delay the view's own copy until this recognizer fails, and it never
     // fails: it enters Began on the first touch. Without the delay the winit
@@ -1546,14 +1555,16 @@ static BOOL NCLRNeedsTouchBridge(void) {
     forwarder.delaysTouchesBegan = YES;
     forwarder.delaysTouchesEnded = NO;
     forwarder.delegate = forwarder;
-    [window addGestureRecognizer:forwarder];
+    [target addGestureRecognizer:forwarder];
     self.touchForwarder = forwarder;
     self.touchForwarderWindow = window;
     if (!self.touchBridgeLogged) {
         self.touchBridgeLogged = YES;
-        NCLRLog(@"touch bridge: iOS %ld window=%@ view=%@",
+        NCLRLog(@"touch bridge: iOS %ld target=%@ viewClass=%@ key=%d",
                 (long)NSProcessInfo.processInfo.operatingSystemVersion.majorVersion,
-                NSStringFromClass(window.class), NSStringFromClass(game.class));
+                NSStringFromClass(target.class),
+                game ? NSStringFromClass(game.class) : @"none",
+                window.isKeyWindow);
     }
 }
 
@@ -1669,22 +1680,13 @@ static void NCLREnsureGameViewInteractive(void) {
     UIWindow *window = NCLRGameWindow();
     if (!window) return;
     UIView *game = NCLRFindGameView(window);
-    if (!game) return;
-    if (!game.userInteractionEnabled) game.userInteractionEnabled = YES;
-    if (!game.multipleTouchEnabled) game.multipleTouchEnabled = YES;
-    BOOL anyKey = NO;
-    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if (![scene isKindOfClass:UIWindowScene.class]) continue;
-        for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
-            if (candidate.hidden || candidate.alpha < 0.01) continue;
-            if (candidate.isKeyWindow) {
-                anyKey = YES;
-                break;
-            }
-        }
-        if (anyKey) break;
+    if (game) {
+        if (!game.userInteractionEnabled) game.userInteractionEnabled = YES;
+        if (!game.multipleTouchEnabled) game.multipleTouchEnabled = YES;
     }
-    if (!anyKey && !window.isKeyWindow) {
+    // A launcher window left key stops winit from addressing the game: it is
+    // not enough that *some* window is key.
+    if (!window.isKeyWindow) {
         [window makeKeyWindow];
         NCLRLog(@"window: made the game window key for touch");
     }
