@@ -5,7 +5,6 @@
 
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
-use std::time::Duration;
 
 use crate::crypto::Secret;
 use crate::envelope;
@@ -111,6 +110,7 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     /// The client's socket is non-blocking, so tests poll with a deadline.
     fn recv_within(link: &mut Link, timeout: Duration) -> Option<Event> {

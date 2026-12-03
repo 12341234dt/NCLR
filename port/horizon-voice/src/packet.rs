@@ -245,7 +245,6 @@ pub fn decode_sound(payload: &[u8]) -> Option<Sound> {
         let length = usize::try_from(length).ok()?;
         let end = at.checked_add(length)?;
         let text = String::from_utf8(payload.get(at..end)?.to_vec()).ok()?;
-        at = end;
         Some(text)
     } else {
         None

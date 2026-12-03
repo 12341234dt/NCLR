@@ -43,6 +43,7 @@ struct Writer {
     out: Vec<u8>,
 }
 
+#[allow(dead_code)]
 impl Writer {
     fn new(capacity: usize) -> Self {
         Self { out: Vec::with_capacity(capacity) }
@@ -89,6 +90,7 @@ struct Reader<'a> {
     data: &'a [u8],
 }
 
+#[allow(dead_code)]
 impl<'a> Reader<'a> {
     fn new(data: &'a [u8]) -> Self {
         Self { at: 0, data }
@@ -112,6 +114,7 @@ impl<'a> Reader<'a> {
         Ok(i32::from_be_bytes(self.take(4)?.try_into().expect("4 bytes")))
     }
 
+    #[allow(dead_code)]
     fn f64(&mut self) -> Result<f64> {
         Ok(f64::from_be_bytes(self.take(8)?.try_into().expect("8 bytes")))
     }
@@ -124,6 +127,7 @@ impl<'a> Reader<'a> {
         Ok(u128::from_be_bytes(self.take(16)?.try_into().expect("16 bytes")))
     }
 
+    #[allow(dead_code)]
     fn bytes(&mut self, count: usize) -> Result<&'a [u8]> {
         self.take(count)
     }

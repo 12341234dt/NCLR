@@ -244,7 +244,7 @@ mod tests {
 /// SVC 下行只给距离不给方向，所以客户端自己按这个曲线衰减，再居中播放；
 /// 这样音量是对的，方向等以后能把 UUID 映射到实体位置再交给引擎。
 pub fn proximity_gain(distance: f32, range: f32) -> f32 {
-    if !(range > 0.0) || distance < 0.0 || distance >= range {
+    if !range.is_finite() || range <= 0.0 || distance < 0.0 || distance >= range {
         return 0.0;
     }
     let t = distance / range;
