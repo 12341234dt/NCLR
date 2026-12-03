@@ -482,6 +482,140 @@ static void NCLRConfigureAudioSessionForMixing(void) {
     }
 }
 
+// Voice needs the microphone. PlayAndRecord with the voice-chat mode gets the system echo
+// canceller; DefaultToSpeaker keeps the output on the speaker instead of the earpiece, and
+// MixWithOthers keeps the behaviour the playback category had. Only while the game runs.
+static void NCLRConfigureAudioSessionForVoice(void) {
+    AVAudioSession *audio = AVAudioSession.sharedInstance;
+    NSError *error = nil;
+    if (![audio setCategory:AVAudioSessionCategoryPlayAndRecord
+                withOptions:AVAudioSessionCategoryOptionDefaultToSpeaker |
+                            AVAudioSessionCategoryOptionMixWithOthers |
+                            AVAudioSessionCategoryOptionAllowBluetooth
+                      error:&error]) {
+        NCLRLog(@"audio: voice session refused: %@", error.localizedDescription);
+        return;
+    }
+    [audio setMode:AVAudioSessionModeVoiceChat error:NULL];
+    error = nil;
+    if (![audio setActive:YES error:&error]) {
+        NCLRLog(@"audio: voice activation refused: %@", error.localizedDescription);
+    }
+}
+
+// The voice subsystem calls this when it starts and stops. Exported so the engine, or a native
+// mod through dlsym(RTLD_MAIN_ONLY, "nclr_voice_audio_session"), can switch the session without
+// owning the AVAudioSession code. Does nothing until something calls it.
+void nclr_voice_audio_session(int active) {
+    if (active) {
+        NCLRConfigureAudioSessionForVoice();
+    } else if (NCLRGameAudioActive) {
+        NCLRConfigureAudioSessionForMixing();
+    }
+}
+
+// ---- voice microphone service ---------------------------------------------------
+// The app owns the microphone and the audio session. A native mod only reads mono f32
+// frames through these C functions, so it needs neither AVFoundation nor cpal, and the
+// permission prompt stays in the app that declares NSMicrophoneUsageDescription.
+static AVAudioEngine *NCLRVoiceMicEngine = nil;
+static NSObject *NCLRVoiceMicLock = nil;
+static float *NCLRVoiceMicRing = NULL;
+static size_t NCLRVoiceMicCapacity = 0;
+static size_t NCLRVoiceMicHead = 0;
+static size_t NCLRVoiceMicCount = 0;
+static int NCLRVoiceMicRate = 0;
+
+static void NCLRVoiceMicWrite(const float *frames, size_t count) {
+    if (count == 0) return;
+    @synchronized (NCLRVoiceMicLock) {
+        if (NCLRVoiceMicRing == NULL) return;
+        for (size_t i = 0; i < count; i++) {
+            if (NCLRVoiceMicCount < NCLRVoiceMicCapacity) {
+                size_t at = (NCLRVoiceMicHead + NCLRVoiceMicCount) % NCLRVoiceMicCapacity;
+                NCLRVoiceMicRing[at] = frames[i];
+                NCLRVoiceMicCount++;
+            } else {
+                NCLRVoiceMicRing[NCLRVoiceMicHead] = frames[i];
+                NCLRVoiceMicHead = (NCLRVoiceMicHead + 1) % NCLRVoiceMicCapacity;
+            }
+        }
+    }
+}
+
+// Starts capture at `sample_rate` frames per second (0: 48 kHz). Returns 1 when the
+// microphone runs, 0 when it cannot (no permission, no input route).
+int nclr_voice_mic_start(int sample_rate) {
+    if (NCLRVoiceMicEngine != nil) return 1;
+    NCLRVoiceMicRate = sample_rate > 0 ? sample_rate : 48000;
+    NCLRVoiceMicCapacity = (size_t)NCLRVoiceMicRate * 2;
+    NCLRVoiceMicRing = calloc(NCLRVoiceMicCapacity, sizeof(float));
+    if (NCLRVoiceMicRing == NULL) return 0;
+    NCLRVoiceMicHead = 0;
+    NCLRVoiceMicCount = 0;
+    if (NCLRVoiceMicLock == nil) NCLRVoiceMicLock = [NSObject new];
+    NCLRConfigureAudioSessionForVoice();
+    AVAudioEngine *engine = [AVAudioEngine new];
+    AVAudioInputNode *input = engine.inputNode;
+    AVAudioFormat *format = [input outputFormatForBus:0];
+    if (format == nil || format.sampleRate < 8000) {
+        free(NCLRVoiceMicRing);
+        NCLRVoiceMicRing = NULL;
+        return 0;
+    }
+    NCLRVoiceMicRate = (int)(format.sampleRate + 0.5);
+    [input installTapOnBus:0 bufferSize:480 format:format
+                     block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
+        if (buffer.floatChannelData == NULL || buffer.frameLength == 0) return;
+        NCLRVoiceMicWrite(buffer.floatChannelData[0], (size_t)buffer.frameLength);
+    }];
+    NSError *error = nil;
+    if (![engine startAndReturnError:&error]) {
+        NCLRLog(@"voice: microphone refused: %@", error.localizedDescription);
+        [input removeTapOnBus:0];
+        free(NCLRVoiceMicRing);
+        NCLRVoiceMicRing = NULL;
+        return 0;
+    }
+    NCLRVoiceMicEngine = engine;
+    return 1;
+}
+
+// Reads up to `max_frames` mono f32 frames and writes their rate to `rate`, if given.
+int nclr_voice_mic_read(float *out, int max_frames, int *rate) {
+    if (out == NULL || max_frames <= 0) return 0;
+    int taken = 0;
+    @synchronized (NCLRVoiceMicLock) {
+        if (NCLRVoiceMicRing == NULL) return 0;
+        size_t want = (size_t)max_frames < NCLRVoiceMicCount ? (size_t)max_frames : NCLRVoiceMicCount;
+        for (size_t i = 0; i < want; i++) {
+            out[i] = NCLRVoiceMicRing[(NCLRVoiceMicHead + i) % NCLRVoiceMicCapacity];
+        }
+        NCLRVoiceMicHead = (NCLRVoiceMicHead + want) % NCLRVoiceMicCapacity;
+        NCLRVoiceMicCount -= want;
+        taken = (int)want;
+    }
+    if (rate != NULL) *rate = NCLRVoiceMicRate;
+    return taken;
+}
+
+void nclr_voice_mic_stop(void) {
+    if (NCLRVoiceMicEngine != nil) {
+        [NCLRVoiceMicEngine.inputNode removeTapOnBus:0];
+        [NCLRVoiceMicEngine stop];
+        NCLRVoiceMicEngine = nil;
+    }
+    @synchronized (NCLRVoiceMicLock) {
+        float *ring = NCLRVoiceMicRing;
+        NCLRVoiceMicRing = NULL;
+        NCLRVoiceMicCapacity = 0;
+        NCLRVoiceMicHead = 0;
+        NCLRVoiceMicCount = 0;
+        free(ring);
+    }
+    if (NCLRGameAudioActive) NCLRConfigureAudioSessionForMixing();
+}
+
 static char NCLRCrashLogPath[PATH_MAX];
 
 /// Async-signal-safe enough for a last word: the path was copied at install
@@ -4661,11 +4795,20 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     NSString *resources = [NCLRDocuments() stringByAppendingPathComponent:@"horizon-client/26.3"];
     NSFileManager *files = NSFileManager.defaultManager;
     NSArray<NSString *> *required = @[@"horizon-resources.json", @"assets/minecraft/sounds.json", @"assets/minecraft/sounds"];
+    BOOL missing = NO;
     for (NSString *relative in required) {
         if (![files fileExistsAtPath:[resources stringByAppendingPathComponent:relative]]) {
-            [self prepareResources];
-            return;
+            missing = YES;
+            break;
         }
+    }
+    // A local build can carry the prepared tree; it is imported instead of exported.
+    if (missing && [self importBundledResourcesIfAvailable]) {
+        return;
+    }
+    if (missing) {
+        [self prepareResources];
+        return;
     }
 
     NSString *touchController = NCLRActiveTouchController();
@@ -4814,6 +4957,56 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+static BOOL NCLRImportingBundledResources = NO;
+
+// A local build can carry the prepared resource tree beside the executable
+// (BUNDLE_RESOURCES at build time). Import it into Documents once, so the
+// device never downloads or exports the game data. YES when an import started;
+// launchTapped runs again when it finishes.
+- (BOOL)importBundledResourcesIfAvailable {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *bundled = [[[NSBundle mainBundle] resourcePath]
+        stringByAppendingPathComponent:@"horizon-client/26.3"];
+    if (![files fileExistsAtPath:[bundled stringByAppendingPathComponent:@"horizon-resources.json"]]) {
+        return NO;
+    }
+    if (NCLRImportingBundledResources) return YES;
+    NCLRImportingBundledResources = YES;
+    self.prepareStatusLabel.text = @"Importing bundled game data...";
+    [self updateLaunchControlsAnimated:YES];
+    [self performSelectorInBackground:@selector(importBundledResourcesNow) withObject:nil];
+    return YES;
+}
+
+- (void)importBundledResourcesNow {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *bundled = [[[NSBundle mainBundle] resourcePath]
+        stringByAppendingPathComponent:@"horizon-client/26.3"];
+    NSString *resources = [NCLRDocuments() stringByAppendingPathComponent:@"horizon-client/26.3"];
+    NSError *error = nil;
+    [files createDirectoryAtPath:[resources stringByDeletingLastPathComponent]
+     withIntermediateDirectories:YES attributes:nil error:nil];
+    [files removeItemAtPath:resources error:nil];
+    [files copyItemAtPath:bundled toPath:resources error:&error];
+    // A half-copied tree must not look prepared on the next launch.
+    if (error) [files removeItemAtPath:resources error:nil];
+    [self performSelectorOnMainThread:@selector(importBundledResourcesFinished:)
+                           withObject:error waitUntilDone:NO];
+}
+
+- (void)importBundledResourcesFinished:(NSError *)error {
+    NCLRImportingBundledResources = NO;
+    self.prepareStatusLabel.text = @"";
+    [self updateLaunchControlsAnimated:YES];
+    if (error) {
+        [self showLaunchError:[@"Could not import bundled game data: "
+            stringByAppendingString:error.localizedDescription ?: @"unknown error"]];
+        return;
+    }
+    if (!self.viewIfLoaded.window) return;
+    [self launchTapped];
 }
 
 - (void)prepareResources {

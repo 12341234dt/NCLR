@@ -2,41 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
 	<string>NCLR</string>
 	<key>CFBundleExecutable</key>
 	<string>NCLR</string>
-	<key>CFBundleIdentifier</key>
-	<string>dev.zrxmaxlnx.nclr</string>
-	<key>CFBundleInfoDictionaryVersion</key>
-	<string>6.0</string>
-	<key>CFBundleName</key>
-	<string>NCLR</string>
-	<key>CFBundlePackageType</key>
-	<string>APPL</string>
-	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
-	<key>CFBundleSupportedPlatforms</key>
-	<array>
-		<string>iPhoneOS</string>
-	</array>
-	<key>CFBundleVersion</key>
-	<string>1</string>
-	<key>CFBundleURLTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleURLName</key>
-			<string>dev.zrxmaxlnx.nclr</string>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>nclr</string>
-			</array>
-		</dict>
-	</array>
-	<key>CFBundleIconName</key>
-	<string>AppIcon</string>
 	<key>CFBundleIconFiles</key>
 	<array>
 		<string>AppIcon60x60</string>
@@ -45,6 +18,8 @@
 		<string>AppIcon40x40</string>
 		<string>AppIcon29x29</string>
 	</array>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIcons</key>
 	<dict>
 		<key>CFBundlePrimaryIcon</key>
@@ -59,28 +34,57 @@
 			</array>
 		</dict>
 	</dict>
-	<key>NSMotionUsageDescription</key>
-	<string>启用陀螺仪后，使用设备旋转控制游戏视角。</string>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>用于发现同一网络上的 Minecraft 游戏和向局域网开放你的世界。</string>
-	<key>NSBonjourServices</key>
+	<key>CFBundleIdentifier</key>
+	<string>dev.zrxmaxlnx.nclr</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>NCLR</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleSupportedPlatforms</key>
 	<array>
-		<string>_minecraft._tcp</string>
+		<string>iPhoneOS</string>
 	</array>
-	<key>LSRequiresIPhoneOS</key>
-	<true/>
-	<key>CADisableMinimumFrameDurationOnPhone</key>
-	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>dev.zrxmaxlnx.nclr</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>nclr</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>1</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>nclr-game</string>
 	</array>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 	<key>NCLRLauncherOnly</key>
 	<true/>
+	<key>NCLRVersionName</key>
+	<string>V1.0.0</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_minecraft._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于发现同一网络上的 Minecraft 游戏和向局域网开放你的世界。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>NCLR uses the microphone for proximity voice chat with nearby players.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>启用陀螺仪后，使用设备旋转控制游戏视角。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -105,8 +109,6 @@
 		<integer>1</integer>
 		<integer>2</integer>
 	</array>
-	<key>UIApplicationSupportsIndirectInputEvents</key>
-	<true/>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>UILaunchScreen</key>
@@ -131,9 +133,5 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<false/>
-	<key>NCLRVersionName</key>
-	<string>V1.0.0</string>
 </dict>
 </plist>
-
-
