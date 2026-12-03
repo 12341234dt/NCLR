@@ -1,8 +1,17 @@
 diff --git a/crates/horizon-client/src/game/items/recipe_book.rs b/crates/horizon-client/src/game/items/recipe_book.rs
-index 3ae70f4..6f52188 100644
+index 3ae70f4..478800d 100644
 --- a/crates/horizon-client/src/game/items/recipe_book.rs
 +++ b/crates/horizon-client/src/game/items/recipe_book.rs
-@@ -209,11 +209,17 @@ impl Game<'_> {
+@@ -9,7 +9,7 @@ mod mod_screen;
+ 
+ use super::{Game, Screen};
+ use horizon_client::{
+-    containers::{BlockEntity, FurnaceKind},
++    containers::BlockEntity,
+     hud::{HudBatch, Rect, rgba},
+     items::ItemStack,
+     menu::place::{PostPlace, Stacked},
+@@ -209,19 +209,23 @@ impl Game<'_> {
              return None;
          }
          match self.container_kind() {
@@ -24,3 +33,14 @@ index 3ae70f4..6f52188 100644
              {
                  Some(BookType::Crafting)
              }
+-            Some(BlockEntity::Furnace(f)) => Some(match f.kind {
+-                FurnaceKind::Furnace => BookType::Furnace,
+-                FurnaceKind::BlastFurnace => BookType::BlastFurnace,
+-                FurnaceKind::Smoker => BookType::Smoker,
+-            }),
++            // Bedrock-style screens have no recipe book in a furnace, blast
++            // furnace or smoker; only the crafting grid carries one.
++            Some(BlockEntity::Furnace(_)) => None,
+             _ => None,
+         }
+     }
