@@ -96,10 +96,10 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..b52b434
+index 0000000..ffb10ac
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,319 @@
 +//! Simple Voice Chat client (game/voice): control-plane handshake, the UDP audio
 +//! link, playback through the engine's own mixer, microphone capture, and the
 +//! touch panel's group commands.
@@ -210,6 +210,9 @@ index 0000000..b52b434
 +        if link.authenticate().is_err() {
 +            return;
 +        }
++        // The server keeps new connections in `unCheckedConnections` until the client
++        // asks with a ConnectionCheckPacket; only then does audio get forwarded.
++        let _ = link.connection_check();
 +        self.voice_link = Some(link);
 +        // Tell the server we are not muted, like the real client does.
 +        self.voice_send(horizon_voice::control::channel::UPDATE_STATE, vec![0]);

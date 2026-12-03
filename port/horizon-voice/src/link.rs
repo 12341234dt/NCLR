@@ -69,6 +69,11 @@ impl Link {
         self.send_payload(&[PacketKind::ConnectionCheckAck.to_byte()])
     }
 
+    /// 主动发起连通性检查（type 9）；服务端回 Ack 后才开始转发音频。
+    pub fn connection_check(&self) -> io::Result<()> {
+        self.send_payload(&packet::connection_check())
+    }
+
     /// 发一帧上行音频；序号自增。
     pub fn send_mic(&mut self, data: &[u8], whispering: bool) -> io::Result<()> {
         if data.len() > MAX_FRAME {
@@ -101,6 +106,8 @@ impl Link {
             PacketKind::AuthenticateAck => Some(Event::Authenticated),
             PacketKind::KeepAlive => Some(Event::KeepAlive),
             PacketKind::ConnectionCheck => Some(Event::ConnectionCheck),
+            // The server confirms the connection with this ack; after it, audio flows.
+            PacketKind::ConnectionCheckAck => Some(Event::Authenticated),
             PacketKind::PlayerSound | PacketKind::GroupSound | PacketKind::LocationSound => {
                 packet::decode_sound(&plaintext).map(Event::Sound)
             }

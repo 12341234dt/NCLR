@@ -185,6 +185,11 @@ pub fn keep_alive() -> Vec<u8> {
     vec![PacketKind::KeepAlive.to_byte()]
 }
 
+/// 连接检查（type 9）：空负载。客户端发出后，服务端回 Ack(10) 并把连接标记为已连接。
+pub fn connection_check() -> Vec<u8> {
+    vec![PacketKind::ConnectionCheck.to_byte()]
+}
+
 /// Ping（type 7）：`UUID id` + `i64 timestamp`。
 pub fn ping(id: u128, timestamp: i64) -> Vec<u8> {
     let mut out = Vec::with_capacity(1 + 16 + 8);
