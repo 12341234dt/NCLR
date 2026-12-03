@@ -8,3 +8,4 @@ license = "LGPL-3.0-or-later"
 [dependencies]
 aes-gcm = { version = "0.10", features = ["aes", "alloc"] }
 getrandom = "0.2"
+opus-pure = "0.2"
