@@ -62,6 +62,13 @@ index b1a918f..f016a8c 100644
              C::CustomPayload(p) if p.channel == horizon_client::datapack_net::CHANNEL => {
                  horizon_client::datapack_net::accept_chunk(&p.data)?;
              }
+diff --git a/crates/horizon-client/src/game/voice/.game-area b/crates/horizon-client/src/game/voice/.game-area
+new file mode 100644
+index 0000000..1efcff9
+--- /dev/null
++++ b/crates/horizon-client/src/game/voice/.game-area
+@@ -0,0 +1 @@
++Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
 index 0000000..996847f
