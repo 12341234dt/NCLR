@@ -19,3 +19,4 @@ assets/objects/
 # Generated website preview
 /website/
 __pycache__/
+port/horizon-voice/Cargo.lock
