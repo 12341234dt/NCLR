@@ -70,11 +70,11 @@ index 050e91c..1da1619 100644
  static IOS_POINTER_HIDDEN: AtomicBool = AtomicBool::new(false);
  
 diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
-index 9289a31..8ee3342 100644
+index b4d2f5f..40dfd14 100644
 --- a/crates/horizon-client/src/game/interface/pad/mod.rs
 +++ b/crates/horizon-client/src/game/interface/pad/mod.rs
-@@ -291,6 +291,25 @@ impl Pads {
-         self.touch_input = state != PadState::default();
+@@ -294,6 +294,26 @@ impl Pads {
+         state.set(Button::RightStick, false);
          self.injected = state;
      }
 +    /// A real controller the shell read through GameController. Unlike the
@@ -82,6 +82,7 @@ index 9289a31..8ee3342 100644
 +    /// and the touch paths that clear a virtual pad must leave it alone.
 +    pub(super) fn inject_controller_state(&mut self, state: PadState) {
 +        self.touch_input = false;
++        self.touch_sneak = false;
 +        self.injected = state;
 +        if state != PadState::default() {
 +            self.in_use = true;
@@ -99,7 +100,7 @@ index 9289a31..8ee3342 100644
      /// A replay's pad button, in place of `pad`'s line.
      pub(super) fn inject_button(&mut self, button: Button, down: bool) {
          self.injected.set(button, down);
-@@ -385,6 +404,14 @@ impl Game<'_> {
+@@ -388,6 +408,14 @@ impl Game<'_> {
  
      /// Once per loop iteration: read the pads and act on button changes.
      pub(super) fn poll_pads(&mut self, event_loop: &dyn EventLoopCtl) {
@@ -111,9 +112,9 @@ index 9289a31..8ee3342 100644
 +        {
 +            self.pad.style = crate::entry::ios_gamepad_style();
 +        }
+         self.poll_touch_sneak();
          self.pad.virtual_input = self.pad.injected != PadState::default();
          let context = self.pad_context();
-         if let Some(old) = self.pad.context.filter(|old| *old != context) {
 diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
 index d63a372..ba32147 100644
 --- a/crates/horizon-client/src/game/interface/pointer_capture.rs
