@@ -35,6 +35,14 @@ pub extern "C" fn horizon_ios_set_hardware_input(attached: i32, mouse: i32) {
     let _ = (attached, mouse);
 }
 
+/// A keyboard or mouse was seen (connected, or reporting input): the game
+/// leaves the touch layout up and hides the touch controls for it.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_note_keyboard_mouse() {
+    #[cfg(target_os = "ios")]
+    horizon_client::entry::note_ios_keyboard_mouse_input();
+}
+
 /// Whether the game currently holds the pointer, so the shell can hide its
 /// system cursor while playing and restore it for menus.
 #[unsafe(no_mangle)]

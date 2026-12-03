@@ -26,6 +26,7 @@
 extern int horizon_ios_run(const char *resources, const char *game_dir);
 extern void horizon_ios_add_motion(double dx, double dy);
 extern void horizon_ios_set_hardware_input(int attached, int mouse);
+extern void horizon_ios_note_keyboard_mouse(void);
 extern int horizon_ios_pointer_hidden(void);
 extern void horizon_ios_hardware_key(uint16_t usage, int pressed, int repeat, uint8_t modifiers);
 extern void horizon_ios_hardware_mouse_motion(double dx, double dy, double x, double y);
@@ -1497,8 +1498,9 @@ static BOOL NCLRNeedsTouchBridge(void) {
 - (void)ensureTouchBridge {
     if (!NCLRNeedsTouchBridge()) return;
     UIWindow *window = NCLRGameWindow();
+    if (!window) return;
     UIView *game = NCLRFindGameView(window);
-    if (!window || !game) return;
+    if (!game) game = window.rootViewController.view ?: window;
     window.userInteractionEnabled = YES;
     if (self.touchForwarder && self.touchForwarderWindow == window &&
         self.touchForwarder.view == window) {
@@ -1580,6 +1582,9 @@ static BOOL NCLRNeedsTouchBridge(void) {
     // owns its own UI and takes the touch layer away.
     BOOL controller = self.controller != nil;
     horizon_ios_set_hardware_input(controller ? 1 : 0, hasMouse ? 1 : 0);
+    if (hasKeyboard || realMouse) {
+        horizon_ios_note_keyboard_mouse();
+    }
     (void)hasKeyboard;
     [self refreshPointerLock];
     [self syncSystemPointerHidden];
@@ -1610,20 +1615,21 @@ static UIView *NCLRFindGameView(UIView *root) {
 /// The window the game draws into, when it is on screen.
 static UIWindow *NCLRGameWindow(void) {
     UIWindow *fallback = nil;
+    UIWindow *key = nil;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
             if (candidate.hidden || candidate.alpha < 0.01) continue;
-            if (NCLRIsGameView(candidate.rootViewController.view)) return candidate;
-            if (!candidate.isKeyWindow && !fallback) fallback = candidate;
+            // winit's view can sit inside a container: search the subtree,
+            // not only the controller's root view.
+            if (NCLRFindGameView(candidate)) return candidate;
+            if (candidate.isKeyWindow) key = candidate;
+            else if (!fallback) fallback = candidate;
         }
     }
-    if (!fallback) {
-        // iPhone may host winit's view below another controller: the key
-        // window is still where the game draws.
-        fallback = UIApplication.sharedApplication.keyWindow;
-    }
-    return fallback;
+    // No view class matched (a different winit build): the key window is
+    // where the game draws, the launcher's is only the last resort.
+    return key ?: fallback ?: UIApplication.sharedApplication.keyWindow;
 }
 
 /// iOS 17/18 can leave the game's freshly created window unkeyed (the
@@ -1935,6 +1941,9 @@ static void NCLRHideGameWindows(void) {
             } else {
                 [strongSelf.keysDown removeObject:code];
             }
+            if (keyCode >= 0x3A && keyCode <= 0x45) {
+                NCLRLog(@"hardware function key usage=%d pressed=%d", (int)keyCode, pressed ? 1 : 0);
+            }
             horizon_ios_hardware_key((uint16_t)keyCode, pressed ? 1 : 0, repeat ? 1 : 0, modifiers);
         });
     };
@@ -2139,6 +2148,12 @@ static void NCLRHideGameWindows(void) {
 }
 
 - (void)notePointerAtPixel:(CGPoint)pixel {
+    if (!self.realMouse) {
+        // The pointer is here: GCMouse may stay silent on some systems, and
+        // the system arrow has to hide either way.
+        self.realMouse = YES;
+        [self syncSystemPointerHidden];
+    }
     CGPoint previous = self.lastAbsolutePixel;
     BOOL hadPrevious = self.hasAbsolutePixel;
     self.lastAbsolutePixel = pixel;
