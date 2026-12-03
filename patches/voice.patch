@@ -11,7 +11,7 @@ index 7b7a557..ea1e8dd 100644
  horizon-engine-slots = { path = "../horizon-engine-slots" }
  horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 55bd735..90a8169 100644
+index 55bd735..2d47419 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -111,6 +111,7 @@ pub mod points {
@@ -22,7 +22,7 @@ index 55bd735..90a8169 100644
  use event_loop::EventLoopCtl;
  use hand::interact_location;
  pub(crate) use hit::Hit;
-@@ -1759,6 +1760,20 @@ struct Game<'a> {
+@@ -1759,6 +1760,24 @@ struct Game<'a> {
      attachment_indexes: attachment_index::Indexes,
      /// Connected to a server: the world comes from the network (game/network/remote/mod.rs).
      remote: Option<remote::Remote>,
@@ -38,12 +38,16 @@ index 55bd735..90a8169 100644
 +    voice_mic_pending: Vec<f32>,
 +    /// The server acknowledged our authenticate packet.
 +    voice_authenticated: bool,
++    /// Fabric channel registration was sent for this connection.
++    voice_registered: bool,
++    /// Ticks since the secret request went out (retried until answered).
++    voice_handshake: u32,
 +    /// Ticks between status-file writes.
 +    voice_status_tick: u8,
      /// The current connection came from Realms (retained for reconnect).
      realm_session: bool,
      /// Replay playback (game/replay.rs), and Horizon Studio's editor on it (game/studio.rs).
-@@ -4483,6 +4498,7 @@ impl Game<'_> {
+@@ -4483,6 +4502,7 @@ impl Game<'_> {
      }
      fn tick(&mut self) -> Result<()> {
          self.expire_client_cracks();
@@ -51,7 +55,7 @@ index 55bd735..90a8169 100644
          if self.agent.hold_server {
              return Ok(());
          }
-@@ -11065,6 +11081,14 @@ impl<'a> Game<'a> {
+@@ -11065,6 +11085,16 @@ impl<'a> Game<'a> {
              entity_initialization: Default::default(),
              attachment_indexes: Default::default(),
              remote: None,
@@ -62,6 +66,8 @@ index 55bd735..90a8169 100644
 +            voice_mic_live: false,
 +            voice_mic_pending: Vec::new(),
 +            voice_authenticated: false,
++            voice_registered: false,
++            voice_handshake: 0,
 +            voice_status_tick: 0,
              realm_session: false,
              replay: Default::default(),
@@ -90,10 +96,10 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..774ce1f
+index 0000000..c705b26
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,306 @@
 +//! Simple Voice Chat client (game/voice): control-plane handshake, the UDP audio
 +//! link, playback through the engine's own mixer, microphone capture, and the
 +//! touch panel's group commands.
@@ -116,11 +122,39 @@ index 0000000..774ce1f
 +            self.stop_voice();
 +            return;
 +        }
-+        if let Some((channel, payload)) = self.voice.poll_request() {
-+            self.send(Serverbound::CustomPayload(CustomPayload {
-+                channel: channel.to_owned(),
-+                data: payload,
-+            }));
++        if !self.voice_registered {
++            // Fabric only sends custom payloads to connections that declared them
++            // (fabric-networking-api-v1:register); SVC's secret never arrives without it.
++            self.voice_send(
++                horizon_voice::register::REGISTER_CHANNEL,
++                horizon_voice::register::registration_payload(),
++            );
++            eprintln!(
++                "[voice] registered {} channels",
++                horizon_voice::register::VOICE_CHANNELS.len()
++            );
++            self.voice_registered = true;
++        }
++        // Until the server answers, ask again every second: the first request can be
++        // sent while the play connection is still coming up, and losing it would leave
++        // voice silent for the whole session.
++        if self.voice.secret().is_none() {
++            self.voice_handshake = self.voice_handshake.wrapping_add(1);
++            if self.voice_handshake == 1 || self.voice_handshake % 20 == 0 {
++                let payload = horizon_voice::control::request_secret(
++                    horizon_voice::COMPATIBILITY_VERSION,
++                );
++                eprintln!(
++                    "[voice] sending {} ({} bytes, try {})",
++                    horizon_voice::control::channel::REQUEST_SECRET,
++                    payload.len(),
++                    self.voice_handshake
++                );
++                self.send(Serverbound::CustomPayload(CustomPayload {
++                    channel: horizon_voice::control::channel::REQUEST_SECRET.to_owned(),
++                    data: payload,
++                }));
++            }
 +        }
 +        if self.voice_link.is_none() {
 +            if let Some(secret) = self.voice.secret().cloned() {
@@ -139,6 +173,7 @@ index 0000000..774ce1f
 +
 +    /// A `voicechat:*` payload from the server.
 +    pub(super) fn voice_payload(&mut self, payload: &CustomPayload) {
++        eprintln!("[voice] payload {} ({} bytes)", payload.channel, payload.data.len());
 +        self.voice.on_payload(&payload.channel, &payload.data);
 +    }
 +
@@ -149,8 +184,10 @@ index 0000000..774ce1f
 +            Some(secret.voice_host.clone())
 +        };
 +        let Some(host) = host else { return };
-+        // The connect screen may have stored "host:port" or a bare IPv6 literal.
-+        let (host, port) = horizon_voice::endpoint::split_host_port(&host, secret.port as u16);
++        // The connect screen may have stored "host:port" or a bare IPv6 literal; the
++        // voice port always comes from the server's secret, never from that address.
++        let port = secret.port as u16;
++        let (host, _server_port) = horizon_voice::endpoint::split_host_port(&host, port);
 +        let Ok(mut addresses) = (host.as_str(), port).to_socket_addrs() else {
 +            return;
 +        };
@@ -159,6 +196,7 @@ index 0000000..774ce1f
 +        let Ok(link) = horizon_voice::link::Link::connect(address, key, secret.player) else {
 +            return;
 +        };
++        eprintln!("[voice] secret port={} host={host} -> udp {address}", secret.port);
 +        if link.authenticate().is_err() {
 +            return;
 +        }
@@ -180,6 +218,8 @@ index 0000000..774ce1f
 +        self.voice_decoder = None;
 +        self.voice_encoder = None;
 +        self.voice_authenticated = false;
++        self.voice_registered = false;
++        self.voice_handshake = 0;
 +        self.voice_mic_pending.clear();
 +    }
 +
@@ -192,7 +232,10 @@ index 0000000..774ce1f
 +            let Some(event) = event else { break };
 +            match event {
 +                horizon_voice::link::Event::Sound(sound) => self.play_voice(sound),
-+                horizon_voice::link::Event::Authenticated => self.voice_authenticated = true,
++                horizon_voice::link::Event::Authenticated => {
++                    eprintln!("[voice] authenticated");
++                    self.voice_authenticated = true;
++                }
 +                horizon_voice::link::Event::KeepAlive => {
 +                    if let Some(link) = self.voice_link.as_ref() {
 +                        let _ = link.keep_alive();
@@ -242,6 +285,13 @@ index 0000000..774ce1f
 +    }
 +
 +    fn play_voice(&mut self, sound: horizon_voice::packet::Sound) {
++        eprintln!(
++            "[voice] sound from {:032x} group={} distance={:?} bytes={}",
++            sound.sender,
++            sound.is_group(),
++            sound.distance,
++            sound.data.len()
++        );
 +        let Some(decoder) = self.voice_decoder.as_mut() else { return };
 +        let Ok(pcm) = decoder.decode(&sound.data) else { return };
 +        let mut samples = pcm.to_vec();

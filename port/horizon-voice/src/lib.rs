@@ -16,6 +16,7 @@ pub mod envelope;
 pub mod link;
 pub mod mic;
 pub mod packet;
+pub mod register;
 
 /// SVC 的客户端兼容版本号（`RequestSecretPacket` 里那个 int）。
 ///

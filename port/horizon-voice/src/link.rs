@@ -87,8 +87,15 @@ impl Link {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => return None,
             Err(_) => return None,
         };
-        let parsed = envelope::parse(&buffer[..read])?;
-        let plaintext = self.secret.decrypt(parsed.body)?;
+        // The server frames clientbound datagrams without the sender UUID; fall back to
+        // the serverbound layout in case a server echoes its own writes.
+        let plaintext = match envelope::open_clientbound(&self.secret, &buffer[..read]) {
+            Some(plaintext) => plaintext,
+            None => {
+                let parsed = envelope::parse(&buffer[..read])?;
+                self.secret.decrypt(parsed.body)?
+            }
+        };
         let kind = PacketKind::from_byte(*plaintext.first()?);
         match kind {
             PacketKind::AuthenticateAck => Some(Event::Authenticated),
@@ -149,7 +156,7 @@ mod tests {
     }
 
     fn send_from_server(socket: &UdpSocket, client: SocketAddr, secret: &Secret, payload: &[u8]) {
-        let bytes = envelope::sealed_datagram(1, secret, payload);
+        let bytes = envelope::sealed_clientbound(secret, payload);
         socket.send_to(&bytes, client).expect("send");
     }
 
@@ -255,7 +262,7 @@ mod tests {
         let (_, from) = server.recv_from(&mut buffer).expect("auth");
         // 用错的密钥加密：客户端必须安静丢掉
         let wrong = Secret::from_bytes(&[0x99; 16]).unwrap();
-        let bytes = envelope::sealed_datagram(1, &wrong, &[6]);
+        let bytes = envelope::sealed_clientbound(&wrong, &[6]);
         server.send_to(&bytes, from).expect("send");
         assert_eq!(recv_within(&mut link, Duration::from_millis(300)), None);
     }
