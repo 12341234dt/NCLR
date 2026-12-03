@@ -102,3 +102,31 @@ mod tests {
         let _ = decoder.decode(&[0xFF; 8]);
     }
 }
+
+#[cfg(test)]
+mod svc_reference_tests {
+    use super::*;
+
+    /// 这段包由 SVC 2.6.27+26.3 自带的 libopus4j 编码（	ools/OpusInterop.java，
+    /// 48 kHz 单声道、440 Hz 正弦、20 ms）。我们只要解得出、不是静音，就说明
+    /// 官方 Java 客户端发的声音我们能播。
+    const JAVA_ENCODED: &str = "f8b4efb3df56f7d6c47cfd7d7e4c908cda230cc25be80e1b2135348f3b9ef8ec9bf3a6c08c5763dfdeeb2067390367eb467838b0209782f13444982c7f033059089516285e297560e1ff4b3bcfa2b3efac50579198fd18c4532693c18ba872cbc46fc755b5a0cff0510e7d176007d10e7d17b80af5489723a95323a9516fc9ef582b4682af1633e2530ba6a3316955d2b4a74895396b8524eb90e7bfac7cb1842535100dab7240f4722f06fecfb161fc8b0690f11468ec47eda5370b7a2a74bd989156a27f7d6d";
+
+    fn from_hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn decodes_a_frame_encoded_by_the_official_java_client() {
+        let packet = from_hex(JAVA_ENCODED);
+        assert!(!packet.is_empty() && packet.len() <= MAX_PACKET, "{} bytes", packet.len());
+        let mut decoder = Decoder::new().expect("decoder");
+        let pcm = decoder.decode(&packet).expect("decode").to_vec();
+        assert_eq!(pcm.len(), FRAME, "20 ms at 48 kHz");
+        let energy: f32 = pcm.iter().map(|sample| sample * sample).sum();
+        assert!(energy > 1.0, "decoded audio is not silence (energy {energy})");
+    }
+}
