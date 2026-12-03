@@ -11,7 +11,7 @@ index 7b7a557..ea1e8dd 100644
  horizon-engine-slots = { path = "../horizon-engine-slots" }
  horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 55bd735..2d47419 100644
+index 55bd735..991f259 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -111,6 +111,7 @@ pub mod points {
@@ -22,7 +22,7 @@ index 55bd735..2d47419 100644
  use event_loop::EventLoopCtl;
  use hand::interact_location;
  pub(crate) use hit::Hit;
-@@ -1759,6 +1760,24 @@ struct Game<'a> {
+@@ -1759,6 +1760,28 @@ struct Game<'a> {
      attachment_indexes: attachment_index::Indexes,
      /// Connected to a server: the world comes from the network (game/network/remote/mod.rs).
      remote: Option<remote::Remote>,
@@ -44,10 +44,14 @@ index 55bd735..2d47419 100644
 +    voice_handshake: u32,
 +    /// Ticks between status-file writes.
 +    voice_status_tick: u8,
++    /// Audio frames the mic path has sent.
++    voice_frames_sent: u32,
++    /// Audio packets we have received and decoded.
++    voice_sounds_received: u32,
      /// The current connection came from Realms (retained for reconnect).
      realm_session: bool,
      /// Replay playback (game/replay.rs), and Horizon Studio's editor on it (game/studio.rs).
-@@ -4483,6 +4502,7 @@ impl Game<'_> {
+@@ -4483,6 +4506,7 @@ impl Game<'_> {
      }
      fn tick(&mut self) -> Result<()> {
          self.expire_client_cracks();
@@ -55,7 +59,7 @@ index 55bd735..2d47419 100644
          if self.agent.hold_server {
              return Ok(());
          }
-@@ -11065,6 +11085,16 @@ impl<'a> Game<'a> {
+@@ -11065,6 +11089,18 @@ impl<'a> Game<'a> {
              entity_initialization: Default::default(),
              attachment_indexes: Default::default(),
              remote: None,
@@ -69,6 +73,8 @@ index 55bd735..2d47419 100644
 +            voice_registered: false,
 +            voice_handshake: 0,
 +            voice_status_tick: 0,
++            voice_frames_sent: 0,
++            voice_sounds_received: 0,
              realm_session: false,
              replay: Default::default(),
              studio: Default::default(),
@@ -96,10 +102,10 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..ffb10ac
+index 0000000..78ea592
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,324 @@
 +//! Simple Voice Chat client (game/voice): control-plane handshake, the UDP audio
 +//! link, playback through the engine's own mixer, microphone capture, and the
 +//! touch panel's group commands.
@@ -293,11 +299,14 @@ index 0000000..ffb10ac
 +            return;
 +        };
 +        if let Ok(packet) = encoder.encode(&frame) {
-+            let _ = link.send_mic(&packet, false);
++            if link.send_mic(&packet, false).is_ok() {
++                self.voice_frames_sent = self.voice_frames_sent.wrapping_add(1);
++            }
 +        }
 +    }
 +
 +    fn play_voice(&mut self, sound: horizon_voice::packet::Sound) {
++        self.voice_sounds_received = self.voice_sounds_received.wrapping_add(1);
 +        eprintln!(
 +            "[voice] sound from {:032x} group={} distance={:?} bytes={}",
 +            sound.sender,
@@ -404,7 +413,7 @@ index 0000000..ffb10ac
 +        let _ = std::fs::create_dir_all(&directory);
 +        let secret = self.voice.secret();
 +        let text = format!(
-+            "link={}\nauthenticated={}\nmic={}\ngroup={}\nudp_port={}\nrange={}\ngroups={}\n",
++            "link={}\nauthenticated={}\nmic={}\ngroup={}\nudp_port={}\nrange={}\ngroups={}\nframes_sent={}\nsounds={}\n",
 +            if self.voice_link.is_some() { "up" } else { "down" },
 +            self.voice_authenticated,
 +            self.voice_mic_live,
@@ -415,6 +424,8 @@ index 0000000..ffb10ac
 +            secret.map(|secret| secret.port).unwrap_or(0),
 +            secret.map(|secret| secret.distance).unwrap_or(0.0),
 +            self.voice.groups().len(),
++            self.voice_frames_sent,
++            self.voice_sounds_received,
 +        );
 +        let _ = std::fs::write(directory.join("nclrvoice-status.txt"), text);
 +    }
