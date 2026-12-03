@@ -581,7 +581,7 @@ static void NCLRVoiceMenu(void) {
     [controller presentViewController:sheet animated:YES completion:nil];
 }
 
-static void NCLRVoicePanelShow(BOOL show) {
+static void NCLRVoicePanelShowOnMain(BOOL show) {
     if (!show) {
         NCLRVoicePanelWindow.hidden = YES;
         return;
@@ -614,6 +614,13 @@ static void NCLRVoicePanelShow(BOOL show) {
         NCLRVoicePanelWindow = window;
     }
     NCLRVoicePanelWindow.hidden = NO;
+}
+
+// The engine calls the audio-session hook from its tick thread; UIKit wants main.
+static void NCLRVoicePanelShow(BOOL show) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NCLRVoicePanelShowOnMain(show);
+    });
 }
 
 // The voice subsystem calls this when it starts and stops. Exported so the engine, or a native
