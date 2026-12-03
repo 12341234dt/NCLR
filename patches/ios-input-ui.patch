@@ -331,7 +331,7 @@ index 856650b..6186dab 100644
                  batch.fill(&self.gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
                  batch.fill(&self.gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));
 diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
-index d63a372..c2fc1b2 100644
+index d63a372..5422f90 100644
 --- a/crates/horizon-client/src/game/interface/pointer_capture.rs
 +++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
 @@ -268,6 +268,19 @@ impl Game<'_> {
@@ -354,6 +354,17 @@ index d63a372..c2fc1b2 100644
              let mouse = match label.as_str() {
                  "MouseLeft" => {
                      attack_clicked |= down;
+@@ -285,6 +298,10 @@ impl Game<'_> {
+                 "Esc" => "escape",
+                 "Ctrl" => "left.control",
+                 "Shift" => "left.shift",
++                "ArrowUp" => "up",
++                "ArrowDown" => "down",
++                "ArrowLeft" => "left",
++                "ArrowRight" => "right",
+                 "action:key.swapOffhand" => "f",
+                 other => other,
+             };
 diff --git a/crates/horizon-client/src/title.rs b/crates/horizon-client/src/title.rs
 index 467cafd..7a5a91d 100644
 --- a/crates/horizon-client/src/title.rs
