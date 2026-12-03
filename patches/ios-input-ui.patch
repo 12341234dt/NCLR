@@ -431,7 +431,7 @@ index 856650b..6c7a308 100644
                  batch.fill(&self.gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
                  batch.fill(&self.gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));
 diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
-index d63a372..5422f90 100644
+index d63a372..927e5e6 100644
 --- a/crates/horizon-client/src/game/interface/pointer_capture.rs
 +++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
 @@ -268,6 +268,19 @@ impl Game<'_> {
@@ -454,7 +454,7 @@ index d63a372..5422f90 100644
              let mouse = match label.as_str() {
                  "MouseLeft" => {
                      attack_clicked |= down;
-@@ -285,6 +298,10 @@ impl Game<'_> {
+@@ -285,11 +298,50 @@ impl Game<'_> {
                  "Esc" => "escape",
                  "Ctrl" => "left.control",
                  "Shift" => "left.shift",
@@ -465,6 +465,46 @@ index d63a372..5422f90 100644
                  "action:key.swapOffhand" => "f",
                  other => other,
              };
+             let name = format!("key.keyboard.{}", suffix.to_ascii_lowercase());
+             if let Some(key) = key_code(&name) {
++                // Function keys go through the debug-key handler first, like a
++                // hardware key: F3 opens the overlay and holds the modifier,
++                // so F3+F4 works from the touch keys too. The key mapping path
++                // does not know these keys.
++                if matches!(
++                    key,
++                    KeyCode::F1
++                        | KeyCode::F2
++                        | KeyCode::F3
++                        | KeyCode::F4
++                        | KeyCode::F5
++                        | KeyCode::F6
++                        | KeyCode::F7
++                        | KeyCode::F8
++                        | KeyCode::F9
++                        | KeyCode::F10
++                        | KeyCode::F11
++                        | KeyCode::F12
++                ) {
++                    use horizon_client::debug_keys::KeyAction;
++                    let action = if down {
++                        KeyAction::Press
++                    } else {
++                        KeyAction::Release
++                    };
++                    if self.debug_key(key, action) {
++                        continue;
++                    }
++                    if down {
++                        let _ = self.key_pressed(key, key);
++                    } else {
++                        let _ = self.mapped_key(key, false, false, key, Source::Pad);
++                    }
++                    continue;
++                }
+                 if matches!(key, KeyCode::ShiftLeft | KeyCode::ControlLeft) {
+                     let slot = usize::from(key == KeyCode::ControlLeft);
+                     let action = if down { horizon_client_input::keymapping::KeyAction::Press }
 diff --git a/crates/horizon-client/src/title.rs b/crates/horizon-client/src/title.rs
 index 467cafd..7a5a91d 100644
 --- a/crates/horizon-client/src/title.rs
