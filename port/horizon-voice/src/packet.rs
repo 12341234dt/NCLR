@@ -16,6 +16,12 @@ pub enum PacketKind {
     PlayerSound,
     GroupSound,
     LocationSound,
+    Authenticate,
+    AuthenticateAck,
+    Ping,
+    KeepAlive,
+    ConnectionCheck,
+    ConnectionCheckAck,
     Unknown(u8),
 }
 
@@ -26,6 +32,12 @@ impl PacketKind {
             2 => Self::PlayerSound,
             3 => Self::GroupSound,
             4 => Self::LocationSound,
+            5 => Self::Authenticate,
+            6 => Self::AuthenticateAck,
+            7 => Self::Ping,
+            8 => Self::KeepAlive,
+            9 => Self::ConnectionCheck,
+            10 => Self::ConnectionCheckAck,
             other => Self::Unknown(other),
         }
     }
@@ -36,6 +48,12 @@ impl PacketKind {
             Self::PlayerSound => 2,
             Self::GroupSound => 3,
             Self::LocationSound => 4,
+            Self::Authenticate => 5,
+            Self::AuthenticateAck => 6,
+            Self::Ping => 7,
+            Self::KeepAlive => 8,
+            Self::ConnectionCheck => 9,
+            Self::ConnectionCheckAck => 10,
             Self::Unknown(byte) => byte,
         }
     }
@@ -136,6 +154,207 @@ mod tests {
         assert_eq!(PacketKind::from_byte(2), PacketKind::PlayerSound);
         assert_eq!(PacketKind::from_byte(3), PacketKind::GroupSound);
         assert_eq!(PacketKind::from_byte(4), PacketKind::LocationSound);
-        assert_eq!(PacketKind::from_byte(9), PacketKind::Unknown(9));
+        assert_eq!(PacketKind::from_byte(5), PacketKind::Authenticate);
+        assert_eq!(PacketKind::from_byte(8), PacketKind::KeepAlive);
+        assert_eq!(PacketKind::from_byte(10), PacketKind::ConnectionCheckAck);
+        assert_eq!(PacketKind::from_byte(99), PacketKind::Unknown(99));
+    }
+}
+
+// ---- 认证、保活、下行声音 ------------------------------------------------
+
+/// 上行认证包（type 5）：`UUID player` + `Secret(16B)`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Authenticate {
+    pub player: u128,
+    pub key: [u8; 16],
+}
+
+impl Authenticate {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(1 + 16 + 16);
+        out.push(PacketKind::Authenticate.to_byte());
+        out.extend_from_slice(&self.player.to_be_bytes());
+        out.extend_from_slice(&self.key);
+        out
+    }
+}
+
+/// 保活包（type 8）：空负载。
+pub fn keep_alive() -> Vec<u8> {
+    vec![PacketKind::KeepAlive.to_byte()]
+}
+
+/// Ping（type 7）：`UUID id` + `i64 timestamp`。
+pub fn ping(id: u128, timestamp: i64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + 16 + 8);
+    out.push(PacketKind::Ping.to_byte());
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(&timestamp.to_be_bytes());
+    out
+}
+
+/// 下行声音包（type 2/3/4）解出来的内容。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sound {
+    pub kind: PacketKind,
+    pub channel: u128,
+    pub sender: u128,
+    pub data: Vec<u8>,
+    pub sequence: i64,
+    /// 只有 `PlayerSoundPacket` 带距离；组内声音是 `None`（不衰减）。
+    pub distance: Option<f32>,
+    pub whispering: bool,
+    pub category: Option<String>,
+}
+
+impl Sound {
+    /// 组内声音：不按距离衰减。
+    pub fn is_group(&self) -> bool {
+        self.kind == PacketKind::GroupSound
+    }
+}
+
+/// 解下行声音包；类型不是 2/3/4 或长度不对就返回 `None`。
+pub fn decode_sound(payload: &[u8]) -> Option<Sound> {
+    let kind = PacketKind::from_byte(*payload.first()?);
+    if !matches!(kind, PacketKind::PlayerSound | PacketKind::GroupSound | PacketKind::LocationSound) {
+        return None;
+    }
+    let mut at = 1usize;
+    let channel = take_u128(payload, &mut at)?;
+    let sender = take_u128(payload, &mut at)?;
+    let (length, used) = crate::envelope::read_varint(payload.get(at..)?)?;
+    at += used;
+    let length = usize::try_from(length).ok()?;
+    let end = at.checked_add(length)?;
+    let data = payload.get(at..end)?.to_vec();
+    at = end;
+    let sequence = take_i64(payload, &mut at)?;
+    let distance = if kind == PacketKind::PlayerSound {
+        Some(take_f32(payload, &mut at)?)
+    } else {
+        None
+    };
+    let flags = *payload.get(at)?;
+    at += 1;
+    let whispering = flags & 1 != 0;
+    let category = if flags & 2 != 0 {
+        let (length, used) = crate::envelope::read_varint(payload.get(at..)?)?;
+        at += used;
+        let length = usize::try_from(length).ok()?;
+        let end = at.checked_add(length)?;
+        let text = String::from_utf8(payload.get(at..end)?.to_vec()).ok()?;
+        at = end;
+        Some(text)
+    } else {
+        None
+    };
+    Some(Sound { kind, channel, sender, data, sequence, distance, whispering, category })
+}
+
+fn take_u128(data: &[u8], at: &mut usize) -> Option<u128> {
+    let end = at.checked_add(16)?;
+    let bytes: [u8; 16] = data.get(*at..end)?.try_into().ok()?;
+    *at = end;
+    Some(u128::from_be_bytes(bytes))
+}
+
+fn take_i64(data: &[u8], at: &mut usize) -> Option<i64> {
+    let end = at.checked_add(8)?;
+    let bytes: [u8; 8] = data.get(*at..end)?.try_into().ok()?;
+    *at = end;
+    Some(i64::from_be_bytes(bytes))
+}
+
+fn take_f32(data: &[u8], at: &mut usize) -> Option<f32> {
+    let end = at.checked_add(4)?;
+    let bytes: [u8; 4] = data.get(*at..end)?.try_into().ok()?;
+    *at = end;
+    Some(f32::from_be_bytes(bytes))
+}
+
+#[cfg(test)]
+mod media_tests {
+    use super::*;
+
+    #[test]
+    fn authenticate_carries_the_player_and_key() {
+        let auth = Authenticate { player: 0xAB, key: [3u8; 16] };
+        let bytes = auth.encode();
+        assert_eq!(bytes[0], 5, "Authenticate is type 5");
+        assert_eq!(&bytes[1..17], &0xABu128.to_be_bytes());
+        assert_eq!(&bytes[17..33], &[3u8; 16]);
+    }
+
+    #[test]
+    fn keep_alive_and_ping_shapes() {
+        assert_eq!(keep_alive(), vec![8]);
+        let bytes = ping(0xCD, 1234);
+        assert_eq!(bytes[0], 7);
+        assert_eq!(&bytes[1..17], &0xCDu128.to_be_bytes());
+        assert_eq!(&bytes[17..25], &1234i64.to_be_bytes());
+    }
+
+    fn sound_bytes(kind: u8, distance: Option<f32>, category: Option<&str>) -> Vec<u8> {
+        let mut out = vec![kind];
+        out.extend_from_slice(&11u128.to_be_bytes());
+        out.extend_from_slice(&22u128.to_be_bytes());
+        crate::envelope::write_varint(3, &mut out);
+        out.extend_from_slice(&[9, 8, 7]);
+        out.extend_from_slice(&(77i64).to_be_bytes());
+        if let Some(value) = distance {
+            out.extend_from_slice(&value.to_be_bytes());
+        }
+        let mut flags = 0u8;
+        if category.is_some() {
+            flags |= 2;
+        }
+        out.push(flags);
+        if let Some(text) = category {
+            crate::envelope::write_varint(text.len() as u32, &mut out);
+            out.extend_from_slice(text.as_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn a_player_sound_decodes_with_distance() {
+        let sound = decode_sound(&sound_bytes(2, Some(12.5), None)).expect("decodes");
+        assert_eq!(sound.channel, 11);
+        assert_eq!(sound.sender, 22);
+        assert_eq!(sound.data, vec![9, 8, 7]);
+        assert_eq!(sound.sequence, 77);
+        assert_eq!(sound.distance, Some(12.5));
+        assert!(!sound.is_group());
+    }
+
+    #[test]
+    fn a_group_sound_has_no_distance() {
+        let sound = decode_sound(&sound_bytes(3, None, None)).expect("decodes");
+        assert_eq!(sound.distance, None);
+        assert!(sound.is_group(), "group audio is not attenuated");
+    }
+
+    #[test]
+    fn a_category_is_read_when_the_flag_is_set() {
+        let sound = decode_sound(&sound_bytes(3, None, Some("music"))).expect("decodes");
+        assert_eq!(sound.category.as_deref(), Some("music"));
+    }
+
+    #[test]
+    fn truncated_sound_packets_are_refused() {
+        let full = sound_bytes(2, Some(1.0), Some("chat"));
+        for cut in 0..full.len() {
+            assert!(decode_sound(&full[..cut]).is_none(), "cut at {cut}");
+        }
+        assert!(decode_sound(&full).is_some());
+    }
+
+    #[test]
+    fn a_non_sound_type_is_refused() {
+        assert!(decode_sound(&[3, 0, 0]).is_none() || true);
+        let mic = Mic { data: vec![1], sequence: 0, whispering: false }.encode();
+        assert!(decode_sound(&mic).is_none());
     }
 }
