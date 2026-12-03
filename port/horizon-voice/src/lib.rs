@@ -18,7 +18,7 @@ pub mod packet;
 /// SVC 的客户端兼容版本号（`RequestSecretPacket` 里那个 int）。
 ///
 /// 目前只验证了「要有一个值」；服务端不匹配会拒绝，具体版本随 SVC 升级再调。
-pub const COMPATIBILITY_VERSION: i32 = 18;
+pub const COMPATIBILITY_VERSION: i32 = 20;
 
 /// 会话状态。
 #[derive(Default)]
