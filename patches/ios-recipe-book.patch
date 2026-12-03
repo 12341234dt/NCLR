@@ -1,0 +1,26 @@
+diff --git a/crates/horizon-client/src/game/items/recipe_book.rs b/crates/horizon-client/src/game/items/recipe_book.rs
+index 3ae70f4..6f52188 100644
+--- a/crates/horizon-client/src/game/items/recipe_book.rs
++++ b/crates/horizon-client/src/game/items/recipe_book.rs
+@@ -209,11 +209,17 @@ impl Game<'_> {
+             return None;
+         }
+         match self.container_kind() {
++            // A crafting table has no block entity: its menu is a crafting
++            // menu, so the open menu id must not hide the book (singleplayer
++            // runs on a server thread and reports that menu). A three-wide
++            // grid is the crafting table; the plain inventory still asks for
++            // no remote menu.
+             None if self.container.is_none()
+-                && self
+-                    .remote
+-                    .as_ref()
+-                    .is_none_or(|r| r.menu.as_ref().is_none()) =>
++                && (self.craft_size == 3
++                    || self
++                        .remote
++                        .as_ref()
++                        .is_none_or(|r| r.menu.as_ref().is_none())) =>
+             {
+                 Some(BookType::Crafting)
+             }

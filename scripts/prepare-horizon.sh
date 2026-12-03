@@ -98,6 +98,7 @@ touch_patches=(
     ios-gamepad
     ios-input-ui
     ios-attack-indicator
+    ios-recipe-book
 )
 removed_touch_patches=()
 restore_touch_overlay() {
