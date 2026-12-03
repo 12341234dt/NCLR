@@ -31,6 +31,8 @@ pub struct Session {
     group: Option<u128>,
     /// 服务端广播的组列表（`add_group` / `remove_group`）。
     groups: Vec<control::ClientGroup>,
+    /// 组列表变过，引擎该重写面板读的文件。
+    groups_dirty: bool,
 }
 
 impl Session {
@@ -85,6 +87,7 @@ impl Session {
                 if let Ok(group) = control::parse_client_group(data) {
                     self.groups.retain(|known| known.id != group.id);
                     self.groups.push(group);
+                    self.groups_dirty = true;
                 }
                 true
             }
@@ -94,6 +97,7 @@ impl Session {
                     id.copy_from_slice(&data[..16]);
                     let id = u128::from_be_bytes(id);
                     self.groups.retain(|known| known.id != id);
+                    self.groups_dirty = true;
                     if self.group == Some(id) {
                         self.group = None;
                     }
@@ -104,6 +108,11 @@ impl Session {
         }
     }
 
+
+    /// 组列表自上次写出后变过吗；取走即清零。
+    pub fn take_groups_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.groups_dirty)
+    }
 
     /// 服务端广播的组。
     pub fn groups(&self) -> &[control::ClientGroup] {
