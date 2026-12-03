@@ -1,0 +1,10 @@
+[package]
+name = "horizon-voice"
+version = "0.1.0"
+edition = "2024"
+description = "Simple Voice Chat client for Horizon: control-plane handshake and session state"
+license = "LGPL-3.0-or-later"
+
+[dependencies]
+aes-gcm = { version = "0.10", features = ["aes", "alloc"] }
+getrandom = "0.2"

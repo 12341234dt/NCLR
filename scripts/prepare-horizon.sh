@@ -28,7 +28,7 @@ apply_horizon_patch() {
 rm -rf "$HORIZON_DIR/crates/horizon-ios"
 cp -R "$ROOT/port/horizon-ios" "$HORIZON_DIR/crates/horizon-ios"
 
-for crate in hzr-pack hzr-fetch hzr-device hzr-download hzr-bytecode hzr-export \
+for crate in horizon-voice hzr-pack hzr-fetch hzr-device hzr-download hzr-bytecode hzr-export \
     hzr-export-behaviour hzr-export-blocks hzr-export-commands hzr-export-creative \
     hzr-export-entity hzr-export-gameplay hzr-export-items hzr-export-mob \
     hzr-export-models hzr-export-registries hzr-export-render hzr-export-shapes \
@@ -47,7 +47,7 @@ import sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
-members = ["horizon-ios", "hzr-pack", "hzr-fetch", "hzr-device", "hzr-download",
+members = ["horizon-ios", "horizon-voice", "hzr-pack", "hzr-fetch", "hzr-device", "hzr-download",
            "hzr-bytecode", "hzr-export", "hzr-export-behaviour", "hzr-export-blocks",
            "hzr-export-commands", "hzr-export-creative", "hzr-export-entity",
            "hzr-export-gameplay", "hzr-export-items", "hzr-export-mob",
@@ -140,6 +140,16 @@ for index in "${!touch_patches[@]}"; do
     fi
     removed_touch_patches[index]=false
 done
+
+# Simple Voice Chat client: control-plane handshake and group state (game/voice.rs).
+if apply_horizon_patch --check "$ROOT/patches/voice.patch"; then
+    apply_horizon_patch "$ROOT/patches/voice.patch"
+elif apply_horizon_patch --reverse --check "$ROOT/patches/voice.patch"; then
+    echo "voice patch already applied"
+else
+    echo "voice patch does not apply to $PIN" >&2
+    exit 1
+fi
 
 # The experimental touch sprites are embedded by the renderer at build time.
 mkdir -p "$HORIZON_DIR/crates/horizon-client-render/src/touch/assets"

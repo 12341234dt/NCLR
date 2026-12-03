@@ -1,0 +1,96 @@
+diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
+index 7b7a557..ea1e8dd 100644
+--- a/crates/horizon-client/Cargo.toml
++++ b/crates/horizon-client/Cargo.toml
+@@ -20,6 +20,7 @@ horizon-guest-stack = { path = "../horizon-guest-stack" }
+ horizon-cosmetics = { path = "../horizon-cosmetics" }
+ horizon-hooks = { path = "../horizon-hooks" }
+ horizon-mod-runtime = { path = "../horizon-mod-runtime" }
++horizon-voice = { path = "../horizon-voice" }
+ mod_api = { package = "horizon-mod-vocab", path = "../horizon-mod-vocab" }
+ horizon-engine-slots = { path = "../horizon-engine-slots" }
+ horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 55bd735..0dc5e0f 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -111,6 +111,7 @@ pub mod points {
+ }
+ mod host;
+ mod native_hooks;
++mod voice;
+ use event_loop::EventLoopCtl;
+ use hand::interact_location;
+ pub(crate) use hit::Hit;
+@@ -1759,6 +1760,8 @@ struct Game<'a> {
+     attachment_indexes: attachment_index::Indexes,
+     /// Connected to a server: the world comes from the network (game/network/remote/mod.rs).
+     remote: Option<remote::Remote>,
++    /// Simple Voice Chat session (game/voice.rs): handshake, groups, audio link.
++    voice: horizon_voice::Session,
+     /// The current connection came from Realms (retained for reconnect).
+     realm_session: bool,
+     /// Replay playback (game/replay.rs), and Horizon Studio's editor on it (game/studio.rs).
+@@ -4483,6 +4486,7 @@ impl Game<'_> {
+     }
+     fn tick(&mut self) -> Result<()> {
+         self.expire_client_cracks();
++        self.tick_voice();
+         if self.agent.hold_server {
+             return Ok(());
+         }
+@@ -11065,6 +11069,7 @@ impl<'a> Game<'a> {
+             entity_initialization: Default::default(),
+             attachment_indexes: Default::default(),
+             remote: None,
++            voice: horizon_voice::Session::new(),
+             realm_session: false,
+             replay: Default::default(),
+             studio: Default::default(),
+diff --git a/crates/horizon-client/src/game/network/remote/mod.rs b/crates/horizon-client/src/game/network/remote/mod.rs
+index b1a918f..f016a8c 100644
+--- a/crates/horizon-client/src/game/network/remote/mod.rs
++++ b/crates/horizon-client/src/game/network/remote/mod.rs
+@@ -3238,6 +3238,10 @@ impl Game<'_> {
+             // thread, after all preceding packets (especially teleports).
+             C::Ping(p) => self.send(S::Pong(p)),
+             // The server's next generation of mod registries: all of it or the connection.
++            // Simple Voice Chat: secret handshake and group state (game/voice.rs).
++            C::CustomPayload(p) if p.channel.starts_with("voicechat:") => {
++                self.voice_payload(&p);
++            }
+             C::CustomPayload(p) if p.channel == horizon_client::datapack_net::CHANNEL => {
+                 horizon_client::datapack_net::accept_chunk(&p.data)?;
+             }
+diff --git a/crates/horizon-client/src/game/voice.rs b/crates/horizon-client/src/game/voice.rs
+new file mode 100644
+index 0000000..996847f
+--- /dev/null
++++ b/crates/horizon-client/src/game/voice.rs
+@@ -0,0 +1,26 @@
++//! Simple Voice Chat client (game/voice.rs): control-plane handshake, then the
++//! UDP audio link. The wire format lives in the `horizon-voice` crate.
++use horizon_protocol::packets::configuration::CustomPayload;
++use horizon_protocol::packets::play::Serverbound;
++
++impl super::Game<'_> {
++    /// Once per tick: ask the server for a voice secret as soon as we are in play,
++    /// and start the audio link when it answers (`voice_payload`).
++    pub(super) fn tick_voice(&mut self) {
++        if self.remote.is_none() {
++            self.voice.reset();
++            return;
++        }
++        if let Some((channel, payload)) = self.voice.poll_request() {
++            self.send(Serverbound::CustomPayload(CustomPayload {
++                channel: channel.to_owned(),
++                data: payload,
++            }));
++        }
++    }
++
++    /// A `voicechat:*` payload from the server.
++    pub(super) fn voice_payload(&mut self, payload: &CustomPayload) {
++        self.voice.on_payload(&payload.channel, &payload.data);
++    }
++}
