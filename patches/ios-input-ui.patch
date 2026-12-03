@@ -1,5 +1,5 @@
 diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
-index 0c8c7cd..c472b2f 100644
+index 0c8c7cd..65d49b8 100644
 --- a/crates/horizon-client-render/src/touch.rs
 +++ b/crates/horizon-client-render/src/touch.rs
 @@ -69,6 +69,10 @@ enum Role {
@@ -122,7 +122,7 @@ index 0c8c7cd..c472b2f 100644
 +        for (role, _) in self.fingers.values() {
 +            match role {
 +                Role::SneakHold => self.key_events.push(("SneakHold".to_owned(), false)),
-+                Role::HeldKey(label) => self.key_events.push((label.to_owned(), false)),
++                Role::HeldKey(label) => self.key_events.push(((*label).to_owned(), false)),
 +                _ => {}
 +            }
 +        }
