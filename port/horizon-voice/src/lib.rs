@@ -8,6 +8,7 @@
 //! 这个 crate 不依赖 Horizon 类型，方便单测；引擎侧只是转发。
 
 pub mod codec;
+pub mod command;
 pub mod control;
 pub mod crypto;
 pub mod envelope;

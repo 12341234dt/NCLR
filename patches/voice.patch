@@ -81,10 +81,10 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..9eeac23
+index 0000000..5b8ba59
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,258 @@
 +//! Simple Voice Chat client (game/voice): control-plane handshake, the UDP audio
 +//! link, playback through the engine's own mixer, and microphone capture.
 +//!
@@ -182,6 +182,7 @@ index 0000000..9eeac23
 +        }
 +        self.pump_voice();
 +        self.pump_mic();
++        self.pump_commands();
 +    }
 +
 +    /// A `voicechat:*` payload from the server.
@@ -272,6 +273,51 @@ index 0000000..9eeac23
 +                break;
 +            }
 +        }
++    }
++
++    /// The touch panel writes `Documents/config/nclrvoice-cmd.txt`; take it once.
++    fn pump_commands(&mut self) {
++        let Some(home) = std::env::var_os("HORIZON_HOME") else { return };
++        let path = std::path::PathBuf::from(home)
++            .join("config")
++            .join("nclrvoice-cmd.txt");
++        let Ok(text) = std::fs::read_to_string(&path) else { return };
++        let _ = std::fs::remove_file(&path);
++        let Some(command) = horizon_voice::command::parse(&text) else { return };
++        self.send_voice_command(command);
++    }
++
++    fn send_voice_command(&mut self, command: horizon_voice::command::Command) {
++        use horizon_voice::command::Command;
++        match command {
++            Command::Create { name, password } => {
++                let payload = self.voice.create(
++                    &name,
++                    password.as_deref(),
++                    horizon_voice::control::GROUP_TYPE_NORMAL,
++                );
++                if let Some(payload) = payload {
++                    self.voice_send(horizon_voice::control::channel::CREATE_GROUP, payload);
++                }
++            }
++            Command::Join { name, password } => {
++                let Some(id) = self.voice.find_group(&name).map(|group| group.id) else { return };
++                if let Some(payload) = self.voice.join(id, password.as_deref()) {
++                    self.voice_send(horizon_voice::control::channel::SET_GROUP, payload);
++                }
++            }
++            Command::Leave => {
++                let payload = self.voice.leave();
++                self.voice_send(horizon_voice::control::channel::LEAVE_GROUP, payload);
++            }
++        }
++    }
++
++    fn voice_send(&mut self, channel: &str, data: Vec<u8>) {
++        self.send(Serverbound::CustomPayload(CustomPayload {
++            channel: channel.to_owned(),
++            data,
++        }));
 +    }
 +
 +    fn play_voice(&mut self, sound: horizon_voice::packet::Sound) {
