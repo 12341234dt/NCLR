@@ -318,3 +318,64 @@ mod tests {
         assert_eq!(remove_group(9), 9u128.to_be_bytes().to_vec());
     }
 }
+
+/// 组列表里的一条（`add_group` / `ClientGroup.toBytes`）：`UUID id`、`String name(≤512)`、
+/// `bool hasPassword`、`bool persistent`、`bool hidden`、`i16 type`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientGroup {
+    pub id: u128,
+    pub name: String,
+    pub has_password: bool,
+    pub persistent: bool,
+    pub hidden: bool,
+    pub group_type: i16,
+}
+
+/// 解 `add_group` 的负载。
+pub fn parse_client_group(payload: &[u8]) -> Result<ClientGroup> {
+    let mut reader = Reader::new(payload);
+    let id = reader.uuid()?;
+    let name = reader.string(512)?;
+    let has_password = reader.boolean()?;
+    let persistent = reader.boolean()?;
+    let hidden = reader.boolean()?;
+    let group_type = reader.i16()?;
+    Ok(ClientGroup { id, name, has_password, persistent, hidden, group_type })
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    #[test]
+    fn a_client_group_decodes() {
+        let mut writer = Writer::new(64);
+        writer.uuid(0x42);
+        writer.string("squad", 512).unwrap();
+        writer.boolean(true);
+        writer.boolean(false);
+        writer.boolean(false);
+        writer.i16(GROUP_TYPE_OPEN);
+        let group = parse_client_group(&writer.out).expect("decodes");
+        assert_eq!(group.id, 0x42);
+        assert_eq!(group.name, "squad");
+        assert!(group.has_password);
+        assert!(!group.persistent);
+        assert_eq!(group.group_type, GROUP_TYPE_OPEN);
+    }
+
+    #[test]
+    fn a_truncated_group_is_refused() {
+        let mut writer = Writer::new(32);
+        writer.uuid(1);
+        writer.string("x", 512).unwrap();
+        writer.boolean(false);
+        writer.boolean(false);
+        writer.boolean(false);
+        writer.i16(0);
+        let full = writer.out;
+        for cut in 0..full.len() {
+            assert!(parse_client_group(&full[..cut]).is_err(), "cut at {cut}");
+        }
+    }
+}

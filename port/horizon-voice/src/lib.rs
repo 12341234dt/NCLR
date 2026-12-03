@@ -28,6 +28,8 @@ pub struct Session {
     secret: Option<control::SecretInfo>,
     /// 当前所在组；`None` 表示只听附近的人。
     group: Option<u128>,
+    /// 服务端广播的组列表（`add_group` / `remove_group`）。
+    groups: Vec<control::ClientGroup>,
 }
 
 impl Session {
@@ -40,6 +42,7 @@ impl Session {
         self.requested = false;
         self.secret = None;
         self.group = None;
+        self.groups.clear();
     }
 
     /// 还没发握手就返回要发的负载（一次性）。
@@ -77,12 +80,20 @@ impl Session {
                 }
                 true
             }
-            control::channel::ADD_GROUP => true,
+            control::channel::ADD_GROUP => {
+                if let Ok(group) = control::parse_client_group(data) {
+                    self.groups.retain(|known| known.id != group.id);
+                    self.groups.push(group);
+                }
+                true
+            }
             control::channel::REMOVE_GROUP => {
                 if data.len() >= 16 {
                     let mut id = [0u8; 16];
                     id.copy_from_slice(&data[..16]);
-                    if self.group == Some(u128::from_be_bytes(id)) {
+                    let id = u128::from_be_bytes(id);
+                    self.groups.retain(|known| known.id != id);
+                    if self.group == Some(id) {
                         self.group = None;
                     }
                 }
@@ -90,6 +101,24 @@ impl Session {
             }
             _ => channel.starts_with("voicechat:"),
         }
+    }
+
+
+    /// 服务端广播的组。
+    pub fn groups(&self) -> &[control::ClientGroup] {
+        &self.groups
+    }
+
+    /// 按名字找组（不区分大小写），面板上「加入」用。
+    pub fn find_group(&self, name: &str) -> Option<&control::ClientGroup> {
+        let wanted = name.trim().to_lowercase();
+        self.groups.iter().find(|group| group.name.to_lowercase() == wanted)
+    }
+
+    /// 按名字加入：找到组就返回要发的 `set_group` 负载。
+    pub fn join_by_name(&mut self, name: &str, password: Option<&str>) -> Option<Vec<u8>> {
+        let id = self.find_group(name)?.id;
+        self.join(id, password)
     }
 
     /// 要加入某个组时要发的包。
@@ -168,6 +197,28 @@ mod tests {
 
         let removed = session.on_payload("voicechat:remove_group", &9u128.to_be_bytes());
         assert!(removed);
+    }
+
+
+    #[test]
+    fn the_group_list_tracks_add_and_remove() {
+        let mut session = Session::new();
+        let mut entry = Vec::new();
+        entry.extend_from_slice(&5u128.to_be_bytes());
+        entry.push(5);
+        entry.extend_from_slice(b"squad");
+        entry.push(0);
+        entry.push(0);
+        entry.push(0);
+        entry.extend_from_slice(&0i16.to_be_bytes());
+        assert!(session.on_payload("voicechat:add_group", &entry));
+        assert_eq!(session.groups().len(), 1);
+        assert_eq!(session.find_group("SQUAD").map(|group| group.id), Some(5));
+        assert!(session.join_by_name("squad", None).is_some(), "join by name works");
+
+        assert!(session.on_payload("voicechat:remove_group", &5u128.to_be_bytes()));
+        assert!(session.groups().is_empty());
+        assert!(session.find_group("squad").is_none());
     }
 
     #[test]
