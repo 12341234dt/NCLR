@@ -56,3 +56,29 @@ PY
 
 echo "built $OUTPUT"
 shasum -a 256 "$OUTPUT"
+
+
+# --- NCLR Voice: build the native voice mod with the same toolchain -----------
+# ios/build.sh copies the produced .hmod into the app bundle and the app imports
+# it into Documents/horizon-mods on first launch, so one IPA carries the mod.
+VOICE_PROJECT="$ROOT/mods/nclrvoice"
+if [ -d "$VOICE_PROJECT" ]; then
+    VOICE_STAGE="$HORIZON_DIR/target/nclrvoice"
+    rm -rf "$VOICE_STAGE"
+    rsync -a --exclude target --exclude '*.hmod' "$VOICE_PROJECT/" "$VOICE_STAGE/"
+    python3 - "$VOICE_STAGE/Cargo.toml" "$HORIZON_DIR" <<'PY'
+import re
+import sys
+from pathlib import Path
+manifest, horizon = Path(sys.argv[1]), Path(sys.argv[2])
+text = manifest.read_text()
+# Point the SDK dependency at the checkout's own API crate, like the smoke project.
+text = re.sub(r'horizon-mod-api\s*=\s*\{[^}]*\}',
+              'horizon-mod-api = { path = "%s" }' % (horizon / 'crates/horizon-mod-api'),
+              text)
+manifest.write_text(text)
+PY
+    (cd "$VOICE_STAGE" && "$TOOL" horizon-mod build)
+    cp "$VOICE_STAGE/target/horizon-mod/nclrvoice.hmod" "$VOICE_PROJECT/nclrvoice.hmod"
+    echo "built $VOICE_PROJECT/nclrvoice.hmod"
+fi

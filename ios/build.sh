@@ -112,6 +112,15 @@ if [ -n "${RESOURCE_DIR:-}" ]; then
     cp -R "$RESOURCE_DIR/"* "$APP/horizon-client/26.3/"
 fi
 
+# A package built from this tree can carry the native voice mod beside the
+# executable; the app imports it into Documents/horizon-mods on first launch
+# (see importBundledModsIfAny in main_l1.m).
+VOICE_MOD="$ROOT/mods/nclrvoice/nclrvoice.hmod"
+if [ -f "$VOICE_MOD" ]; then
+    mkdir -p "$APP/horizon-mods"
+    cp "$VOICE_MOD" "$APP/horizon-mods/"
+fi
+
 # Compile the native Icon Composer app icon before signing.
 bash "$ROOT/ios/compile-app-icon.sh" "$APP" "$OUT" "$ICON_DIR"
 

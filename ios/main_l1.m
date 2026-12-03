@@ -4792,6 +4792,8 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
         return;
     }
 
+    [self importBundledModsIfAny];
+
     NSString *resources = [NCLRDocuments() stringByAppendingPathComponent:@"horizon-client/26.3"];
     NSFileManager *files = NSFileManager.defaultManager;
     NSArray<NSString *> *required = @[@"horizon-resources.json", @"assets/minecraft/sounds.json", @"assets/minecraft/sounds"];
@@ -5007,6 +5009,26 @@ static BOOL NCLRImportingBundledResources = NO;
     }
     if (!self.viewIfLoaded.window) return;
     [self launchTapped];
+}
+
+// A package can carry mods beside the executable (mods/nclrvoice/nclrvoice.hmod
+// copied into the bundle by ios/build.sh). Copy the ones the player does not have
+// yet into Documents/horizon-mods, where the launcher and the engine look.
+- (void)importBundledModsIfAny {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *bundled = [[[NSBundle mainBundle] resourcePath]
+        stringByAppendingPathComponent:@"horizon-mods"];
+    NSArray<NSString *> *names = [files contentsOfDirectoryAtPath:bundled error:nil];
+    if (names.count == 0) return;
+    NSString *mods = [NCLRDocuments() stringByAppendingPathComponent:@"horizon-mods"];
+    [files createDirectoryAtPath:mods withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *name in names) {
+        if (![name.pathExtension.lowercaseString isEqualToString:@"hmod"]) continue;
+        NSString *target = [mods stringByAppendingPathComponent:name];
+        if ([files fileExistsAtPath:target]) continue;
+        [files copyItemAtPath:[bundled stringByAppendingPathComponent:name]
+                       toPath:target error:nil];
+    }
 }
 
 - (void)prepareResources {

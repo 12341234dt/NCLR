@@ -1,0 +1,33 @@
+id = "nclrvoice"
+name = "NCLR Voice"
+version = "0.1.0"
+description = "Server-authoritative proximity voice for NCLR clients (voice test branch)."
+authors = []
+# Native mod: Rust in src/, compiled by the launcher against the game build [native] pins.
+api = "0.2"
+side = "both"
+# registries: "May add blocks, items, mob effects and entity types to your worlds".
+capabilities = ["registries"]
+
+[native]
+game = "26.3"
+# NCLR 发行版基线：horizon ios-port@69ab572 (scripts/prepare-horizon.sh 钉的同一个提交)
+horizon = "69ab572dbd1bf2f2924a424f791014e09d9d0b50"
+# horizon_mod_package::mixins_tool::REV
+mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
+
+# `Game` 的 audio 字段在 game 模块里是私有的；mixin helper 要它，用桥拿只读引用。
+# 生成的方法名：__horizon_mixins_nclrvoice_audio
+[[native.bridge]]
+id = "audio"
+kind = "GET"
+target = "horizon_client::game::Game"
+member = "audio"
+
+# 每 tick 一次，把模组这一帧要放的 PCM 交给引擎的 Audio::push_voice。
+[[native.mixin]]
+id = "voice_tick"
+target = "horizon_client::game::Game<'_>::tick"
+kind = "HEAD"
+helper = "src/mixins/voice_tick.rs"
+bindings = [{ name = "game", ty = "&mut Game<'_>", value = "&mut *self" }]
