@@ -84,10 +84,10 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..d7a37c2
+index 0000000..932216b
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,230 @@
 +//! Simple Voice Chat client (game/voice): control-plane handshake, the UDP audio
 +//! link, playback through the engine's own mixer, and microphone capture.
 +//!
@@ -107,7 +107,9 @@ index 0000000..d7a37c2
 +
 +/// The app owns the microphone and the audio session; these are its C entry points.
 +mod mic {
-+    #[cfg(target_os = "ios")]
++    // Declared on every target so `cargo check` type-checks them everywhere; only the
++    // iOS branches call them, so other targets never need the symbols at link time.
++    #[allow(dead_code)]
 +    unsafe extern "C" {
 +        fn nclr_voice_mic_start(sample_rate: i32) -> i32;
 +        fn nclr_voice_mic_read(out: *mut f32, max_frames: i32, rate: *mut i32) -> i32;
@@ -145,9 +147,8 @@ index 0000000..d7a37c2
 +        #[cfg(target_os = "ios")]
 +        {
 +            let mut rate = 0i32;
-+            let frames = unsafe {
-+                nclr_voice_mic_read(out.as_mut_ptr(), out.len() as i32, &mut rate)
-+            };
++            let frames =
++                unsafe { nclr_voice_mic_read(out.as_mut_ptr(), out.len() as i32, &mut rate) };
 +            usize::try_from(frames).ok().filter(|frames| *frames > 0)
 +        }
 +        #[cfg(not(target_os = "ios"))]
