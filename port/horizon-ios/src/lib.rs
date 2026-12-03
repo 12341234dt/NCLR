@@ -43,6 +43,13 @@ pub extern "C" fn horizon_ios_note_keyboard_mouse() {
     horizon_client::entry::note_ios_keyboard_mouse_input();
 }
 
+/// No keyboard or mouse is left: bring the touch layout back.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_clear_keyboard_mouse() {
+    #[cfg(target_os = "ios")]
+    horizon_client::entry::clear_ios_keyboard_mouse_input();
+}
+
 /// Whether the game currently holds the pointer, so the shell can hide its
 /// system cursor while playing and restore it for menus.
 #[unsafe(no_mangle)]

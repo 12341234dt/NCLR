@@ -27,6 +27,7 @@ extern int horizon_ios_run(const char *resources, const char *game_dir);
 extern void horizon_ios_add_motion(double dx, double dy);
 extern void horizon_ios_set_hardware_input(int attached, int mouse);
 extern void horizon_ios_note_keyboard_mouse(void);
+extern void horizon_ios_clear_keyboard_mouse(void);
 extern int horizon_ios_pointer_hidden(void);
 extern void horizon_ios_hardware_key(uint16_t usage, int pressed, int repeat, uint8_t modifiers);
 extern void horizon_ios_hardware_mouse_motion(double dx, double dy, double x, double y);
@@ -1150,6 +1151,8 @@ static BOOL NCLRNeedsTouchBridge(void) {
 /// Buttons pressed and released between two 60 Hz polls, as a bit set: a tap
 /// shorter than a frame would otherwise never reach the game.
 @property (nonatomic, assign) uint32_t gamepadTapMask;
+@property (nonatomic, assign) NSTimeInterval lastGamepadDiscovery;
+@property (nonatomic, assign) NSInteger lastGamepadCount;
 /// When the mouse last reported movement or a button: a `GCMouse` that has
 /// never done either is not evidence that a pointer is attached.
 @property (nonatomic, assign) NSTimeInterval lastMouseActivity;
@@ -1258,6 +1261,7 @@ static BOOL NCLRNeedsTouchBridge(void) {
     [center addObserver:self selector:@selector(gamepadsChanged:)
                    name:GCControllerDidDisconnectNotification object:nil];
     [GCController startWirelessControllerDiscoveryWithCompletionHandler:nil];
+    self.lastGamepadDiscovery = CFAbsoluteTimeGetCurrent();
     self.gamepadWatch = [NSTimer timerWithTimeInterval:1.0 / 60.0
                                                 target:self
                                               selector:@selector(pollGamepad:)
@@ -1286,12 +1290,29 @@ static BOOL NCLRNeedsTouchBridge(void) {
     (void)timer;
     // Keep the pad already in use while it is still connected: a second
     // controller arriving must not take the first one's place mid-game.
+    NSUInteger listedCount = GCController.controllers.count;
     GCController *pad = self.controller;
     if (!pad || ![GCController.controllers containsObject:pad]) {
-        pad = GCController.current;
+        pad = GCController.controllers.firstObject;
     }
     if (!pad) {
-        pad = GCController.controllers.firstObject;
+        // Only when the system lists nothing: a stale `current` outranked the
+        // real pad and left iOS 26 with no controller.
+        pad = GCController.current;
+    }
+    if (listedCount != (NSUInteger)self.lastGamepadCount) {
+        self.lastGamepadCount = (NSInteger)listedCount;
+        NCLRLog(@"gamepad: controllers=%lu current=%@ chosen=%@",
+                (unsigned long)listedCount,
+                GCController.current.vendorName ?: @"nil",
+                pad.vendorName ?: @"nil");
+    }
+    if (listedCount == 0) {
+        NSTimeInterval now = CFAbsoluteTimeGetCurrent();
+        if (now - self.lastGamepadDiscovery >= 3.0) {
+            self.lastGamepadDiscovery = now;
+            [GCController startWirelessControllerDiscoveryWithCompletionHandler:nil];
+        }
     }
     if (pad != self.controller) {
         // Handlers belong to the old pad's buttons; detach before the switch.
@@ -1463,6 +1484,12 @@ static BOOL NCLRNeedsTouchBridge(void) {
 }
 
 - (void)devicesChanged:(NSNotification *)note {
+    if ([note.name isEqualToString:GCMouseDidDisconnectNotification]) {
+        // A removed mouse stops being proof of a pointer: without this the
+        // system arrow stayed hidden and keyboard/mouse mode never ended.
+        self.sawMouseEvent = NO;
+        self.lastMouseActivity = 0.0;
+    }
     if ([note.name isEqualToString:UIApplicationWillResignActiveNotification] ||
         [note.name isEqualToString:UIApplicationDidEnterBackgroundNotification]) {
         // Leaving the app is another place a release never arrives; the game
@@ -1500,7 +1527,7 @@ static BOOL NCLRNeedsTouchBridge(void) {
     UIWindow *window = NCLRGameWindow();
     if (!window) return;
     UIView *game = NCLRFindGameView(window);
-    if (!game) game = window.rootViewController.view ?: window;
+    if (!game) game = window;
     window.userInteractionEnabled = YES;
     if (self.touchForwarder && self.touchForwarderWindow == window &&
         self.touchForwarder.view == window) {
@@ -1582,8 +1609,9 @@ static BOOL NCLRNeedsTouchBridge(void) {
     // owns its own UI and takes the touch layer away.
     BOOL controller = self.controller != nil;
     horizon_ios_set_hardware_input(controller ? 1 : 0, hasMouse ? 1 : 0);
-    if (hasKeyboard || realMouse) {
-        horizon_ios_note_keyboard_mouse();
+    if (!hasKeyboard && !realMouse) {
+        // Both gone: bring the touch layout back without waiting for a finger.
+        horizon_ios_clear_keyboard_mouse();
     }
     (void)hasKeyboard;
     [self refreshPointerLock];
@@ -1969,6 +1997,7 @@ static void NCLRHideGameWindows(void) {
 - (void)noteMouseActivity {
     self.lastMouseActivity = CFAbsoluteTimeGetCurrent();
     self.sawMouseEvent = YES;
+    horizon_ios_note_keyboard_mouse();
 }
 
 - (void)attachMouse:(GCMouse *)mouse {
@@ -2152,6 +2181,8 @@ static void NCLRHideGameWindows(void) {
         // The pointer is here: GCMouse may stay silent on some systems, and
         // the system arrow has to hide either way.
         self.realMouse = YES;
+        self.lastMouseActivity = CFAbsoluteTimeGetCurrent();
+        horizon_ios_note_keyboard_mouse();
         [self syncSystemPointerHidden];
     }
     CGPoint previous = self.lastAbsolutePixel;
