@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import "NCLRSidebar.h"
 #import "NCLRTouchpad.h"
+#import "NCLRResourceDownloader.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMotion/CoreMotion.h>
 #import <CoreImage/CoreImage.h>
@@ -121,7 +122,7 @@ static void NCLRLoadRemoteAvatar(NSString *url, UIImageView *imageView, UILabel 
 @property (nonatomic, assign) BOOL preparing;
 @property (atomic, assign) BOOL cancelRequested;
 @property (nonatomic, assign) BOOL cancellable;
-@property (atomic, strong) NSURLSession *downloadSession;
+@property (atomic, strong) NCLRResourceDownloader *downloader;
 - (void)cancel;
 @end
 
@@ -240,6 +241,7 @@ static BOOL NCLRDarkMode = YES;
 static NCLRThemeMode NCLRThemeModeValue = NCLRThemeModeSystem;
 static NSString *const kNCLRThemeKey = @"NCLRThemeDark";
 static NSString *const kNCLRThemeModeKey = @"NCLRThemeMode";
+static NSString *const kNCLRResourceMirrorKey = @"NCLRResourceUseBMCLAPI";
 static NSString *const kNCLRResourceConcurrencyKey = @"NCLRResourceDownloadConcurrency";
 static NSString *const kNCLRPageTransitionBlurKey = @"NCLRPageTransitionBlurEnabled";
 static NSString *const NCLRPageTransitionBlurPreferenceChangedNotification =
@@ -253,7 +255,7 @@ static BOOL NCLRPageTransitionBlurEnabled(void) {
 
 static NSInteger NCLRResourceDownloadConcurrency(void) {
     NSInteger value = [[NSUserDefaults standardUserDefaults] integerForKey:kNCLRResourceConcurrencyKey];
-    return (value >= 1 && value <= 64) ? value : 4;
+    return (value >= 1 && value <= 64) ? value : 64;
 }
 
 static void NCLRThemeResolveFromTraitCollection(UITraitCollection *traitCollection) {
@@ -3502,6 +3504,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     UILabel *hint = [self label:NCLRResourcePreparer.shared.lastLine ?: @""
                            size:12.0 weight:UIFontWeightMedium
                           color:NCLRColor(0.65, 0.65, 0.65, 1.0)];
+    hint.numberOfLines = 0;
     self.prepareStatusLabel = hint;
     hint.hidden = hint.text.length == 0;
     UIStackView *heroStack = [[UIStackView alloc] initWithArrangedSubviews:
@@ -3965,6 +3968,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     UILabel *prepareLabel = [self label:@"准备游戏资源"
                                   size:11.0 weight:UIFontWeightSemibold
                                  color:NCLRColor(0.92, 0.92, 0.92, 1.0)];
+    prepareLabel.numberOfLines = 0;
     UIButton *cancelPrepare = [self button:@"取消" action:@selector(cancelPrepareTapped) primary:NO];
     cancelPrepare.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
     [prepare addSubview:cancelPrepare];
@@ -3976,7 +3980,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [prepare addSubview:prepareBar];
     [NSLayoutConstraint activateConstraints:@[
         [prepareLabel.leadingAnchor constraintEqualToAnchor:prepare.leadingAnchor constant:16.0],
-        [prepareLabel.trailingAnchor constraintLessThanOrEqualToAnchor:cancelPrepare.leadingAnchor constant:-8.0],
+        [prepareLabel.trailingAnchor constraintEqualToAnchor:cancelPrepare.leadingAnchor constant:-8.0],
         [cancelPrepare.trailingAnchor constraintEqualToAnchor:prepare.trailingAnchor constant:-14.0],
         [cancelPrepare.centerYAnchor constraintEqualToAnchor:prepare.centerYAnchor],
         [cancelPrepare.widthAnchor constraintEqualToConstant:56.0],
@@ -4908,13 +4912,26 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 
     UIView *downloads = [self card];
     UILabel *downloadsTitle = [self eyebrow:@"资源下载"];
+    UISegmentedControl *downloadSource = [[UISegmentedControl alloc]
+        initWithItems:@[@"官方源", @"国内源"]];
+    downloadSource.selectedSegmentIndex =
+        [NSUserDefaults.standardUserDefaults boolForKey:kNCLRResourceMirrorKey] ? 1 : 0;
+    downloadSource.accessibilityLabel = @"资源下载源";
+    downloadSource.accessibilityIdentifier = @"nclr.settings.downloadSource";
+    [downloadSource.heightAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
+    [downloadSource addTarget:self action:@selector(downloadSourceChanged:)
+              forControlEvents:UIControlEventValueChanged];
+    UILabel *sourceHint = [self label:@"国内源由 BMCLAPI 提供，失败时自动使用 Mojang 官方源。下次下载生效。"
+                                 size:12.0 weight:UIFontWeightRegular
+                                color:NCLRColor(0.70, 0.70, 0.70, 1.0)];
+    sourceHint.numberOfLines = 0;
     NSInteger savedConcurrency = NCLRResourceDownloadConcurrency();
     UILabel *concurrencyValue = [self label:[NSString stringWithFormat:@"%ld 路", (long)savedConcurrency]
                                        size:12.0 weight:UIFontWeightSemibold
                                       color:NCLRAccent()];
     self.downloadConcurrencyValue = concurrencyValue;
     concurrencyValue.textAlignment = NSTextAlignmentRight;
-    UIStackView *concurrencyHeader = [[UIStackView alloc] initWithArrangedSubviews:@[downloadsTitle, concurrencyValue]];
+    UIStackView *concurrencyHeader = [[UIStackView alloc] initWithArrangedSubviews:@[[self eyebrow:@"下载并发"], concurrencyValue]];
     concurrencyHeader.axis = UILayoutConstraintAxisHorizontal;
     concurrencyHeader.alignment = UIStackViewAlignmentCenter;
     concurrencyHeader.translatesAutoresizingMaskIntoConstraints = NO;
@@ -4928,11 +4945,11 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     concurrencySlider.accessibilityValue = [NSString stringWithFormat:@"%ld", (long)savedConcurrency];
     [concurrencySlider addTarget:self action:@selector(downloadConcurrencyChanged:)
                 forControlEvents:UIControlEventValueChanged];
-    UILabel *concurrencyHint = [self label:@"同时下载 1–64 个资源文件，默认 4 路。修改后于下一次资源下载生效。"
+    UILabel *concurrencyHint = [self label:@"同时下载 1–64 个资源文件，默认 64 路。修改后于下一次资源下载生效。"
                                       size:11.0 weight:UIFontWeightRegular
                                      color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
     UIStackView *downloadsStack = [[UIStackView alloc] initWithArrangedSubviews:
-        @[concurrencyHeader, concurrencySlider, concurrencyHint]];
+        @[downloadsTitle, downloadSource, sourceHint, concurrencyHeader, concurrencySlider, concurrencyHint]];
     downloadsStack.axis = UILayoutConstraintAxisVertical;
     downloadsStack.spacing = 7.0;
     downloadsStack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -5258,6 +5275,11 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [[NSNotificationCenter defaultCenter]
         postNotificationName:NCLRPageTransitionBlurPreferenceChangedNotification
                       object:nil];
+}
+
+- (void)downloadSourceChanged:(UISegmentedControl *)sender {
+    [NSUserDefaults.standardUserDefaults setBool:sender.selectedSegmentIndex == 1
+                                         forKey:kNCLRResourceMirrorKey];
 }
 
 - (void)downloadConcurrencyChanged:(UISlider *)sender {
@@ -7123,185 +7145,35 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 
 #pragma mark - Root
 
-static NSString *NCLRSHA1Hex(NSData *data) {
-    unsigned char digest[CC_SHA1_DIGEST_LENGTH];
-    CC_SHA1(data.bytes, (CC_LONG)data.length, digest);
-    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA1_DIGEST_LENGTH * 2];
-    for (int i = 0; i < CC_SHA1_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
-    return hex;
+typedef void (^NCLRResourceReport)(NSString *line, float progress);
+
+static NSString *NCLRDownloadByteCount(unsigned long long bytes) {
+    return bytes ? [NSByteCountFormatter stringFromByteCount:bytes countStyle:NSByteCountFormatterCountStyleFile] : @"0 B";
 }
 
-// First-run downloads run on a background URLSession. The system keeps moving
-// the bytes while the app is suspended or the screen is locked, and relaunches
-// the app for the last events, so a locked iPad keeps downloading instead of
-// stopping at the first suspension. Each task carries its destination and
-// SHA-1 in its task description: that survives a relaunch, and the delegate
-// can finish a file without the waiting code that asked for it.
-static NSString *const NCLRBackgroundSessionIdentifier = @"dev.zrxmaxlnx.nclr.resources";
-
-@interface NCLRBackgroundDownloads : NSObject <NSURLSessionDownloadDelegate>
-@property (atomic, assign) BOOL cancelled;
-@property (nonatomic, strong) NSURLSession *session;
-@property (nonatomic, strong) NSMutableDictionary<NSString *, void (^)(NSData *, NSString *)> *waiters;
-@property (nonatomic, copy) void (^backgroundCompletion)(void);
-+ (instancetype)shared;
-- (NSData *)downloadURL:(NSURL *)url
-                 toPath:(NSString *)path
-               expected:(NSString *)sha1
-               received:(void (^)(unsigned long long bytes))received
-                  error:(NSString **)error;
-- (void)cancel;
-- (void)handleEventsForBackgroundURLSession:(void (^)(void))completionHandler;
-@end
-
-@implementation NCLRBackgroundDownloads
-+ (instancetype)shared {
-    static NCLRBackgroundDownloads *downloads = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ downloads = [[NCLRBackgroundDownloads alloc] init]; });
-    return downloads;
+static BOOL NCLRValidResourceMetadata(id metadata) {
+    if (![metadata isKindOfClass:NSDictionary.class]) return NO;
+    NSString *address = NCLRString(metadata[@"url"]);
+    NSURL *url = address.length ? [NSURL URLWithString:address] : nil;
+    NSNumber *size = metadata[@"size"];
+    return [url.scheme.lowercaseString isEqualToString:@"https"] && url.host.length &&
+           NCLRIsResourceSHA1(NCLRString(metadata[@"sha1"])) &&
+           [size isKindOfClass:NSNumber.class] && size.longLongValue > 0 &&
+           size.unsignedLongLongValue <= UINT32_MAX;
 }
 
-- (instancetype)init {
-    self = [super init];
-    if (self) {
-        _waiters = [NSMutableDictionary dictionary];
-        NSURLSessionConfiguration *configuration =
-            [NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:
-                NCLRBackgroundSessionIdentifier];
-        configuration.sessionSendsLaunchEvents = YES;
-        configuration.discretionary = NO;
-        configuration.timeoutIntervalForRequest = 30.0;
-        configuration.timeoutIntervalForResource = 900.0;
-        _session = [NSURLSession sessionWithConfiguration:configuration
-                                                 delegate:self
-                                            delegateQueue:nil];
-    }
-    return self;
+static NSDictionary *NCLRParseResourceVersion(NSData *data) {
+    id version = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![version isKindOfClass:NSDictionary.class] || ![NCLRString(version[@"id"]) isEqualToString:@"26.3"]) return nil;
+    id downloads = version[@"downloads"];
+    if (![downloads isKindOfClass:NSDictionary.class] || !NCLRValidResourceMetadata(downloads[@"client"]) ||
+        !NCLRValidResourceMetadata(version[@"assetIndex"])) return nil;
+    return version;
 }
 
-- (NSData *)downloadURL:(NSURL *)url
-                 toPath:(NSString *)path
-               expected:(NSString *)sha1
-               received:(void (^)(unsigned long long))received
-                  error:(NSString **)error {
-    if (self.cancelled) {
-        if (error) *error = @"下载已取消";
-        return nil;
-    }
-    if (![url.scheme.lowercaseString isEqualToString:@"https"] || url.host.length == 0) {
-        if (error) *error = @"下载地址无效";
-        return nil;
-    }
-    NSDictionary *info = @{ @"path": path ?: @"", @"sha1": sha1 ?: @"" };
-    NSData *infoData = [NSJSONSerialization dataWithJSONObject:info options:0 error:nil];
-    NSString *description = infoData ? [[NSString alloc] initWithData:infoData
-                                                             encoding:NSUTF8StringEncoding] : nil;
-    NSString *failure = @"无响应";
-    for (int attempt = 0; attempt < 3; attempt++) {
-        if (self.cancelled) break;
-        __block NSData *result = nil;
-        __block NSString *attemptError = nil;
-        dispatch_semaphore_t finished = dispatch_semaphore_create(0);
-        NSURLSessionDownloadTask *task = [self.session downloadTaskWithURL:url];
-        task.taskDescription = description;
-        @synchronized (self.waiters) {
-            self.waiters[description ?: @""] = ^(NSData *data, NSString *problem) {
-                result = data;
-                attemptError = problem;
-                dispatch_semaphore_signal(finished);
-            };
-        }
-        [task resume];
-        while (dispatch_semaphore_wait(finished,
-                dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_MSEC))) {
-            if (received) received((unsigned long long)MAX(0, task.countOfBytesReceived));
-            if (self.cancelled) {
-                [task cancel];
-                break;
-            }
-        }
-        @synchronized (self.waiters) {
-            [self.waiters removeObjectForKey:description ?: @""];
-        }
-        if (result != nil) return result;
-        if (attemptError.length) failure = attemptError;
-        if (self.cancelled) break;
-    }
-    if (error) *error = self.cancelled ? @"下载已取消"
-        : [NSString stringWithFormat:@"下载失败：%@（%@）", url.lastPathComponent, failure];
-    return nil;
+static NSString *NCLRResourceObjectPath(NSString *objects, NSString *hash) {
+    return [[objects stringByAppendingPathComponent:[hash substringToIndex:2]] stringByAppendingPathComponent:hash];
 }
-
-- (void)cancel {
-    self.cancelled = YES;
-    [self.session getTasksWithCompletionHandler:
-        ^(NSArray<NSURLSessionDataTask *> *dataTasks,
-          NSArray<NSURLSessionUploadTask *> *uploadTasks,
-          NSArray<NSURLSessionDownloadTask *> *downloadTasks) {
-        for (NSURLSessionTask *task in downloadTasks) [task cancel];
-    }];
-}
-
-- (void)handleEventsForBackgroundURLSession:(void (^)(void))completionHandler {
-    self.backgroundCompletion = completionHandler;
-}
-
-- (void)URLSession:(NSURLSession *)session
-      downloadTask:(NSURLSessionDownloadTask *)downloadTask
-      didFinishDownloadingToURL:(NSURL *)location {
-    NSDictionary *info = nil;
-    NSString *description = downloadTask.taskDescription;
-    if (description.length) {
-        id json = [NSJSONSerialization JSONObjectWithData:
-            [description dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-        if ([json isKindOfClass:NSDictionary.class]) info = json;
-    }
-    NSString *destination = NCLRString(info[@"path"]);
-    NSString *expected = NCLRString(info[@"sha1"]);
-    NSData *data = [NSData dataWithContentsOfURL:location
-                                         options:NSDataReadingMappedIfSafe
-                                           error:nil];
-    NSString *problem = nil;
-    if (data == nil) {
-        problem = @"下载文件不可读";
-    } else if (expected.length && ![NCLRSHA1Hex(data) isEqualToString:expected]) {
-        problem = @"下载文件 SHA-1 校验失败";
-    } else if (destination.length) {
-        NCLRCreateDirectory([destination stringByDeletingLastPathComponent]);
-        if (![data writeToFile:destination atomically:YES]) {
-            problem = @"无法写入下载文件";
-        }
-    }
-    @synchronized (self.waiters) {
-        void (^waiter)(NSData *, NSString *) = self.waiters[description ?: @""];
-        if (waiter) {
-            [self.waiters removeObjectForKey:description ?: @""];
-            waiter(problem ? nil : data, problem);
-        }
-    }
-}
-
-- (void)URLSession:(NSURLSession *)session
-              task:(NSURLSessionTask *)task
-didCompleteWithError:(NSError *)error {
-    if (error == nil) return;
-    NSString *description = task.taskDescription ?: @"";
-    @synchronized (self.waiters) {
-        void (^waiter)(NSData *, NSString *) = self.waiters[description];
-        if (waiter) {
-            [self.waiters removeObjectForKey:description];
-            waiter(nil, error.localizedDescription ?: @"下载中断");
-        }
-    }
-}
-
-- (void)URLSessionDidFinishEventsForBackgroundURLSession:(NSURLSession *)session {
-    void (^handler)(void) = self.backgroundCompletion;
-    self.backgroundCompletion = nil;
-    if (handler) dispatch_async(dispatch_get_main_queue(), handler);
-}
-@end
 
 /// First-run resource preparation: official jar and assets in, hzr-device out.
 /// Runs on a background queue; progress strings go back to the main queue.
@@ -7321,73 +7193,95 @@ didCompleteWithError:(NSError *)error {
 }
 - (void)cancel {
     if (!self.preparing || !self.cancellable || self.cancelRequested) return;
-    @synchronized (self) {
-        self.cancelRequested = YES;
-        [[NCLRBackgroundDownloads shared] cancel];
-        [self.downloadSession invalidateAndCancel];
-    }
+    self.cancelRequested = YES;
+    [self.downloader invalidate];
 }
 
-- (NSData *)download:(NSString *)url error:(NSString **)error {
-    return [self download:url error:error received:nil];
-}
+- (NSDictionary *)resourceVersionInCache:(NSString *)cache
+                                  report:(NCLRResourceReport)report error:(NSString **)error {
+    NSString *path = [cache stringByAppendingPathComponent:@"version-26.3.plist"];
+    NSDictionary *record = [NSDictionary dictionaryWithContentsOfFile:path];
+    NSData *bytes = [record[@"bytes"] isKindOfClass:NSData.class] ? record[@"bytes"] : nil;
+    NSString *sha1 = NCLRString(record[@"sha1"]);
+    NSDictionary *cached = NCLRIsResourceSHA1(sha1) && NCLRResourceDataMatches(bytes, sha1, nil)
+        ? NCLRParseResourceVersion(bytes) : nil;
+    NSDate *modified = [[[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] fileModificationDate];
+    NSTimeInterval age = -modified.timeIntervalSinceNow;
+    if (cached && modified && age >= 0 && age < 6 * 60 * 60) return cached;
 
-- (NSData *)download:(NSString *)url error:(NSString **)error
-             received:(void (^)(unsigned long long bytes))received {
-    NSURL *address = [NSURL URLWithString:url];
-    if (![address.scheme.lowercaseString isEqualToString:@"https"] || address.host.length == 0) {
-        if (error) *error = @"下载地址无效";
-        return nil;
-    }
-    __block NSString *failure = @"无响应";
-    for (int attempt = 0; attempt < 3 && !self.cancelRequested; attempt++) {
-        dispatch_semaphore_t finished = dispatch_semaphore_create(0);
-        __block NSData *result = nil;
-        NSURLSessionDataTask *task = nil;
-        @synchronized (self) {
-            if (self.cancelRequested) break;
-            task = [self.downloadSession dataTaskWithURL:address
-                completionHandler:^(NSData *data, NSURLResponse *response, NSError *networkError) {
-                    NSInteger status = [(NSHTTPURLResponse *)response statusCode];
-                    if (networkError == nil && status == 200) result = data;
-                    else failure = networkError.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)status];
-                    dispatch_semaphore_signal(finished);
-                }];
-            [task resume];
+    report(@"读取 Mojang 版本清单…", 0.01);
+    NSURL *manifestURL = [NSURL URLWithString:@"https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"];
+    NSError *problem = nil;
+    NSData *manifestData = [self.downloader fetchResource:manifestURL toPath:nil sha1:nil size:nil
+                                             preferMirror:NO usedMirror:NULL progress:nil error:&problem];
+    id manifest = manifestData ? [NSJSONSerialization JSONObjectWithData:manifestData options:0 error:nil] : nil;
+    id versions = [manifest isKindOfClass:NSDictionary.class] ? manifest[@"versions"] : nil;
+    for (id entry in [versions isKindOfClass:NSArray.class] ? versions : @[]) {
+        if (![entry isKindOfClass:NSDictionary.class] || ![NCLRString(entry[@"id"]) isEqualToString:@"26.3"]) continue;
+        NSString *expected = NCLRString(entry[@"sha1"]);
+        NSString *address = NCLRString(entry[@"url"]);
+        if (!NCLRIsResourceSHA1(expected) || !address.length) break;
+        report(@"读取 26.3 版本信息…", 0.02);
+        NSData *versionData = [self.downloader fetchResource:[NSURL URLWithString:address] toPath:nil
+                        sha1:expected size:nil preferMirror:NO usedMirror:NULL progress:nil error:&problem];
+        NSDictionary *version = NCLRParseResourceVersion(versionData);
+        if (version) {
+            [@{@"sha1": expected, @"bytes": versionData} writeToFile:path atomically:YES];
+            return version;
         }
-        if (task == nil) break;
-        if (received) {
-            while (dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_MSEC))) {
-                received((unsigned long long)MAX(0, task.countOfBytesReceived));
-            }
-        } else {
-            dispatch_semaphore_wait(finished, DISPATCH_TIME_FOREVER);
-        }
-        if (!self.cancelRequested && result != nil) return result;
-        if (received) received(0);
+        break;
     }
-    if (error) *error = self.cancelRequested ? @"下载已取消"
-        : [NSString stringWithFormat:@"下载失败：%@（%@）", address.lastPathComponent, failure];
+
+    if (cached && !self.cancelRequested) {
+        NCLRLog(@"resource metadata: reused validated 26.3 cache (%@)", problem.localizedDescription ?: @"invalid version data");
+        report(@"暂时无法刷新版本信息，使用已校验的缓存…", 0.02);
+        return cached;
+    }
+    if (error) *error = problem.localizedDescription ?: @"Mojang 版本清单或 26.3 版本信息无效";
     return nil;
 }
 
-- (NSData *)verifiedFile:(NSString *)path metadata:(NSDictionary *)metadata error:(NSString **)error {
-    NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+- (NSData *)prepareFile:(NSString *)path metadata:(NSDictionary *)metadata preferMirror:(BOOL)preferMirror
+             startValue:(float)startValue endValue:(float)endValue
+                 report:(NCLRResourceReport)report error:(NSString **)error {
+    NSString *name = path.lastPathComponent;
     NSString *hash = metadata[@"sha1"];
-    if (data != nil && [NCLRSHA1Hex(data) isEqualToString:hash]) return data;
-    NSString *urlString = NCLRString(metadata[@"url"]);
-    NSURL *url = urlString.length ? [NSURL URLWithString:urlString] : nil;
-    if (url == nil) {
-        if (error) *error = @"下载地址无效";
-        return nil;
-    }
-    // The background downloader verifies the SHA-1 and writes the file itself,
-    // so the transfer keeps going while the app is suspended.
-    data = [[NCLRBackgroundDownloads shared] downloadURL:url
-                                                  toPath:path
-                                                expected:hash
-                                                received:nil
-                                                   error:error];
+    NSNumber *size = metadata[@"size"];
+    report([NSString stringWithFormat:@"校验本地 %@…", name], startValue);
+    NSData *cached = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+    if (NCLRResourceDataMatches(cached, hash, size)) return cached;
+
+    __block NSTimeInterval lastReport = 0;
+    __block NSTimeInterval lastChange = NSProcessInfo.processInfo.systemUptime;
+    __block unsigned long long previousBytes = 0;
+    __block NSString *previousHost = nil;
+    BOOL usedMirror = NO;
+    NSError *problem = nil;
+    NSData *data = [self.downloader fetchResource:[NSURL URLWithString:metadata[@"url"]] toPath:path sha1:hash size:size
+                                      preferMirror:preferMirror usedMirror:&usedMirror
+                                          progress:^(unsigned long long bytes, NSString *host) {
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        BOOL sourceChanged = ![previousHost isEqualToString:host];
+        if (bytes != previousBytes || sourceChanged) lastChange = now;
+        previousBytes = bytes;
+        previousHost = host;
+        if (!sourceChanged && now - lastReport < 0.25) return;
+        lastReport = now;
+        NSString *source = [host isEqualToString:@"bmclapi2.bangbang93.com"] ? @"BMCLAPI" : @"官方";
+        NSString *line;
+        if (bytes == size.unsignedLongLongValue) {
+            line = [NSString stringWithFormat:@"校验并保存 %@…", name];
+        } else if (now - lastChange >= 4.0) {
+            line = [NSString stringWithFormat:@"等待 %@ 响应 · %@", source, name];
+        } else {
+            line = [NSString stringWithFormat:@"下载 %@ · %@ / %@ · %@", name, NCLRDownloadByteCount(bytes),
+                    NCLRDownloadByteCount(size.unsignedLongLongValue), source];
+        }
+        double fraction = (double)bytes / size.unsignedLongLongValue;
+        report(line, startValue + (endValue - startValue) * fraction);
+    } error:&problem];
+    if (data) NCLRLog(@"resource %@ downloaded from %@", name, usedMirror ? @"BMCLAPI" : @"Mojang");
+    else if (error) *error = problem.localizedDescription;
     return data;
 }
 
@@ -7400,24 +7294,17 @@ didCompleteWithError:(NSError *)error {
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     self.cancellable = YES;
     self.cancelRequested = NO;
-    [NCLRBackgroundDownloads shared].cancelled = NO;
+    BOOL preferMirror = [NSUserDefaults.standardUserDefaults boolForKey:kNCLRResourceMirrorKey];
+    NSInteger concurrency = NCLRResourceDownloadConcurrency();
     self.progressValue = 0;
     self.lastLine = @"准备游戏资源";
-    NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-    configuration.URLCache = nil;
-    configuration.timeoutIntervalForRequest = 20;
-    configuration.timeoutIntervalForResource = 180;
-    // One asset host (resources.download.minecraft.net) serves every object, so
-    // the per-host connection limit has to follow the concurrency setting.
-    configuration.HTTPMaximumConnectionsPerHost = NCLRResourceDownloadConcurrency();
-    self.downloadSession = [NSURLSession sessionWithConfiguration:configuration];
+    self.downloader = [[NCLRResourceDownloader alloc] initWithConcurrency:concurrency];
 
     dispatch_async(_queue, ^{
         void (^finish)(NSString *) = ^(NSString *error) {
-            @synchronized (self) {
-                if (!self.cancelRequested) [self.downloadSession finishTasksAndInvalidate];
-                self.downloadSession = nil;
-            }
+            [self.downloader invalidate];
+            self.downloader = nil;
+            if (error && !self.cancelRequested) NCLRLog(@"resource preparation failed: %@", error);
             dispatch_async(dispatch_get_main_queue(), ^{
                 NSString *result = self.cancelRequested ? @"下载已取消" : error;
                 UIApplication.sharedApplication.idleTimerDisabled = NO;
@@ -7449,42 +7336,19 @@ didCompleteWithError:(NSError *)error {
         NCLRCreateDirectory(objects);
         NSString *error = nil;
 
-        report(@"读取 Mojang 版本清单…", 0.01);
-        NSData *manifestData = [self download:@"https://piston-meta.mojang.com/mc/game/version_manifest_v2.json" error:&error];
-        if (manifestData == nil) { finish(error); return; }
-        id manifest = [NSJSONSerialization JSONObjectWithData:manifestData options:0 error:nil];
-        id versions = [manifest isKindOfClass:NSDictionary.class] ? manifest[@"versions"] : nil;
-        if (![versions isKindOfClass:NSArray.class]) { finish(@"Mojang 版本清单格式无效"); return; }
-        NSString *versionURL = nil;
-        for (id version in versions) {
-            if ([version isKindOfClass:NSDictionary.class] &&
-                [NCLRString(version[@"id"]) isEqualToString:@"26.3"]) {
-                versionURL = NCLRString(version[@"url"]);
-                break;
-            }
-        }
-        if (versionURL == nil) { finish(@"Mojang 清单里没有 26.3"); return; }
+        NSDictionary *version = [self resourceVersionInCache:cache report:report error:&error];
+        if (!version) { finish(error); return; }
 
-        report(@"读取 26.3 版本信息…", 0.02);
-        NSData *versionData = [self download:versionURL error:&error];
-        if (versionData == nil) { finish(error); return; }
-        id version = [NSJSONSerialization JSONObjectWithData:versionData options:0 error:nil];
-        id downloads = [version isKindOfClass:NSDictionary.class] ? version[@"downloads"] : nil;
-        id client = [downloads isKindOfClass:NSDictionary.class] ? downloads[@"client"] : nil;
-        id assets = [version isKindOfClass:NSDictionary.class] ? version[@"assetIndex"] : nil;
-        if (![client isKindOfClass:NSDictionary.class] || ![assets isKindOfClass:NSDictionary.class] ||
-            !NCLRString(client[@"url"]) || !NCLRString(assets[@"url"]) ||
-            !NCLRString(client[@"sha1"]) || !NCLRString(assets[@"sha1"])) {
-            finish(@"版本信息缺少有效的 client/assetIndex");
+        NSDictionary *client = version[@"downloads"][@"client"];
+        NSDictionary *assets = version[@"assetIndex"];
+        if (![self prepareFile:jarPath metadata:client preferMirror:preferMirror
+                       startValue:0.03 endValue:0.08 report:report error:&error]) {
+            finish(error);
             return;
         }
-
-        report(@"检查 client.jar…", 0.03);
-        if ([self verifiedFile:jarPath metadata:client error:&error] == nil) { finish(error); return; }
-
-        report(@"检查资源索引…", 0.04);
-        NSData *indexData = [self verifiedFile:indexPath metadata:assets error:&error];
-        if (indexData == nil) { finish(error); return; }
+        NSData *indexData = [self prepareFile:indexPath metadata:assets preferMirror:preferMirror
+                                    startValue:0.08 endValue:0.09 report:report error:&error];
+        if (!indexData) { finish(error); return; }
         id index = [NSJSONSerialization JSONObjectWithData:indexData options:0 error:nil];
         NSDictionary *objectsMap = [index isKindOfClass:NSDictionary.class] ? index[@"objects"] : nil;
         if (![objectsMap isKindOfClass:NSDictionary.class] || objectsMap.count == 0) {
@@ -7493,13 +7357,12 @@ didCompleteWithError:(NSError *)error {
         }
         NSArray<NSString *> *names = [objectsMap.allKeys sortedArrayUsingSelector:@selector(compare:)];
         NSMutableDictionary<NSString *, NSNumber *> *sizes = [NSMutableDictionary dictionary];
-        NSCharacterSet *invalidHashCharacters = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet];
         for (NSString *name in names) {
             id object = objectsMap[name];
             NSString *hash = [object isKindOfClass:NSDictionary.class] ? NCLRString(object[@"hash"]) : nil;
             NSNumber *size = hash ? object[@"size"] : nil;
-            if (hash.length != 40 || [hash rangeOfCharacterFromSet:invalidHashCharacters].location != NSNotFound ||
-                ![size isKindOfClass:NSNumber.class] || size.longLongValue < 0 ||
+            if (!NCLRIsResourceSHA1(hash) || ![size isKindOfClass:NSNumber.class] ||
+                size.longLongValue < 0 || size.unsignedLongLongValue > UINT32_MAX ||
                 (sizes[hash] && ![sizes[hash] isEqualToNumber:size])) {
                 finish(@"资源索引中的校验值或文件大小无效");
                 return;
@@ -7507,98 +7370,151 @@ didCompleteWithError:(NSError *)error {
             sizes[hash] = size;
         }
 
-        NSOperationQueue *assetQueue = [[NSOperationQueue alloc] init];
-        assetQueue.maxConcurrentOperationCount = NCLRResourceDownloadConcurrency();
+        NCLRLog(@"resource objects starting: source=%@, concurrency=%ld",
+                preferMirror ? @"BMCLAPI" : @"Mojang", (long)concurrency);
         NSMutableArray<NSString *> *pending = [NSMutableArray array];
         unsigned long long totalBytes = 0;
         unsigned long long cachedBytes = 0;
-        report(@"校验本地资源缓存…", 0.05);
+        NSUInteger scanned = 0;
+        NSTimeInterval lastScanReport = 0;
         for (NSString *hash in sizes) {
             @autoreleasepool {
                 if (self.cancelRequested) { finish(@"下载已取消"); return; }
-                unsigned long long size = sizes[hash].unsignedLongLongValue;
-                totalBytes += size;
-                NSString *file = [[objects stringByAppendingPathComponent:[hash substringToIndex:2]]
-                                  stringByAppendingPathComponent:hash];
-                NSData *cached = [NSData dataWithContentsOfFile:file options:NSDataReadingMappedIfSafe error:nil];
-                if (cached && cached.length == size && [NCLRSHA1Hex(cached) isEqualToString:hash]) cachedBytes += size;
+                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+                if (now - lastScanReport >= 0.25) {
+                    report([NSString stringWithFormat:@"校验本地资源缓存 %lu/%lu…",
+                            (unsigned long)scanned, (unsigned long)sizes.count], 0.09);
+                    lastScanReport = now;
+                }
+                scanned++;
+                NSNumber *size = sizes[hash];
+                totalBytes += size.unsignedLongLongValue;
+                NSData *cached = [NSData dataWithContentsOfFile:NCLRResourceObjectPath(objects, hash)
+                                                       options:NSDataReadingMappedIfSafe error:nil];
+                if (NCLRResourceDataMatches(cached, hash, size)) cachedBytes += size.unsignedLongLongValue;
                 else [pending addObject:hash];
             }
         }
+        [pending sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+            return [sizes[b] compare:sizes[a]];
+        }];
 
-        NSLock *state = [[NSLock alloc] init];
-        __block NSUInteger done = sizes.count - pending.count;
+        NSLock *state = [NSLock new];
+        NSUInteger cachedCount = sizes.count - pending.count;
+        __block NSUInteger done = cachedCount;
+        __block NSUInteger mirrorCount = 0, officialCount = 0;
         __block unsigned long long transferred = 0;
+        __block unsigned long long wireBytes = 0;
         NSMutableDictionary<NSString *, NSNumber *> *inFlight = [NSMutableDictionary dictionary];
-        __block NSTimeInterval lastUpdate = 0;
-        __block NSString *assetError = nil;
+        NSMutableDictionary<NSString *, NSError *> *failures = [NSMutableDictionary dictionary];
+        __block NSUInteger consecutiveFailures = 0;
+        __block BOOL halted = NO;
+        __block NSError *lastFailure = nil;
+        __block BOOL retrying = NO;
         NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
+        __block NSTimeInterval lastByteAt = started, lastSampleAt = started, lastUpdate = 0;
+        __block unsigned long long lastSampleBytes = 0;
+        __block double speed = 0;
         unsigned long long expectedBytes = totalBytes;
         unsigned long long bytesOnDisk = cachedBytes;
+        // Call while holding state, or between batches when no workers are active.
         void (^reportAssets)(NSTimeInterval) = ^(NSTimeInterval now) {
-            unsigned long long currentBytes = transferred;
-            for (NSNumber *bytes in inFlight.objectEnumerator) currentBytes += bytes.unsignedLongLongValue;
-            float fraction = expectedBytes ? (double)(bytesOnDisk + currentBytes) / expectedBytes : (double)done / sizes.count;
-            NSString *speed = [NSByteCountFormatter stringFromByteCount:currentBytes / MAX(0.25, now - started)
-                                                             countStyle:NSByteCountFormatterCountStyleFile];
-            report([NSString stringWithFormat:@"下载资源 %lu/%lu · %@/s · %d%%",
-                    (unsigned long)done, (unsigned long)sizes.count, speed, (int)(100 * fraction)],
-                   0.05 + 0.85 * fraction);
+            if (now - lastSampleAt >= 0.8) {
+                double instantaneous = (wireBytes - lastSampleBytes) / (now - lastSampleAt);
+                speed = lastSampleBytes ? 0.55 * instantaneous + 0.45 * speed : instantaneous;
+                lastSampleAt = now;
+                lastSampleBytes = wireBytes;
+            }
+            float fraction = expectedBytes ? (double)(bytesOnDisk + transferred) / expectedBytes : (double)done / sizes.count;
+            NSString *activity = now - lastByteAt >= 4.0 ? @"等待服务器数据" : @"连接服务器";
+            if (now - lastByteAt < 4.0 && wireBytes > 0 && speed >= 1.0) {
+                activity = [NSString stringWithFormat:@"%@/s", NCLRDownloadByteCount((unsigned long long)speed)];
+            }
+            NSString *line = [NSString stringWithFormat:@"%@ %lu/%lu · %@ · %.1f%%",
+                    retrying ? @"补下载资源" : @"下载资源", (unsigned long)done,
+                    (unsigned long)sizes.count, activity, 100.0 * fraction];
+            if (preferMirror) {
+                line = [line stringByAppendingFormat:@"\nBMCLAPI %lu / 官方 %lu",
+                        (unsigned long)mirrorCount, (unsigned long)officialCount];
+            }
+            report(line, 0.09 + 0.81 * fraction);
         };
-        reportAssets(started);
-        for (NSString *hash in pending) {
-            [assetQueue addOperationWithBlock:^{
-                @autoreleasepool {
-                    [state lock];
-                    BOOL stopped = assetError != nil || self.cancelRequested;
-                    [state unlock];
-                    if (stopped) return;
-
-                    NSString *prefix = [hash substringToIndex:2];
-                    NSString *folder = [objects stringByAppendingPathComponent:prefix];
-                    NCLRCreateDirectory(folder);
-                    NSString *file = [folder stringByAppendingPathComponent:hash];
-                    NSString *url = [NSString stringWithFormat:@"https://resources.download.minecraft.net/%@/%@", prefix, hash];
-                    NSString *oneError = nil;
-                    NSData *data = [[NCLRBackgroundDownloads shared]
-                        downloadURL:[NSURL URLWithString:url]
-                             toPath:file
-                           expected:hash
-                           received:^(unsigned long long bytes) {
+        void (^downloadBatch)(NSArray<NSString *> *, NSInteger) = ^(NSArray<NSString *> *batch, NSInteger limit) {
+            NSOperationQueue *assetQueue = [NSOperationQueue new];
+            assetQueue.maxConcurrentOperationCount = limit;
+            for (NSString *hash in batch) {
+                [assetQueue addOperationWithBlock:^{
+                    @autoreleasepool {
                         [state lock];
-                        inFlight[hash] = @(MIN(bytes, sizes[hash].unsignedLongLongValue));
-                        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-                        if (!assetError && now - lastUpdate >= 0.12) {
-                            lastUpdate = now;
-                            reportAssets(now);
+                        BOOL stopped = halted || self.cancelRequested;
+                        [state unlock];
+                        if (stopped) return;
+                        NSString *prefix = [hash substringToIndex:2];
+                        NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:
+                            @"https://resources.download.minecraft.net/%@/%@", prefix, hash]];
+                        NSError *problem = nil;
+                        BOOL usedMirror = NO;
+                        NSData *data = [self.downloader fetchResource:url
+                            toPath:NCLRResourceObjectPath(objects, hash) sha1:hash size:sizes[hash]
+                            preferMirror:preferMirror usedMirror:&usedMirror
+                            progress:^(unsigned long long bytes, NSString *host) {
+                                [state lock];
+                                unsigned long long previous = inFlight[hash].unsignedLongLongValue;
+                                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+                                if (bytes > previous) {
+                                    wireBytes += bytes - previous;
+                                    lastByteAt = now;
+                                }
+                                inFlight[hash] = @(bytes);
+                                if (now - lastUpdate >= 0.25) {
+                                    lastUpdate = now;
+                                    reportAssets(now);
+                                }
+                                [state unlock];
+                            } error:&problem];
+
+                        [state lock];
+                        [inFlight removeObjectForKey:hash];
+                        if (data) {
+                            [failures removeObjectForKey:hash];
+                            consecutiveFailures = 0;
+                            done++;
+                            if (usedMirror) mirrorCount++;
+                            else officialCount++;
+                            transferred += data.length;
+                            if (done == sizes.count) reportAssets(NSProcessInfo.processInfo.systemUptime);
+                        } else if (!self.cancelRequested) {
+                            failures[hash] = problem;
+                            lastFailure = problem;
+                            consecutiveFailures++;
+                            halted = halted || [problem.domain isEqualToString:NCLRResourceStorageErrorDomain] ||
+                                ([problem.domain isEqualToString:NSURLErrorDomain] &&
+                                 problem.code == NSURLErrorNotConnectedToInternet) ||
+                                consecutiveFailures >= 12;
                         }
                         [state unlock];
-                    } error:&oneError];
-                    if (self.cancelRequested) return;
-                    if (data == nil) {
-                        oneError = oneError ?: [NSString stringWithFormat:@"资源下载失败：%@", hash];
                     }
+                }];
+            }
+            [assetQueue waitUntilAllOperationsAreFinished];
+        };
 
-                    [state lock];
-                    [inFlight removeObjectForKey:hash];
-                    if (oneError) {
-                        if (!assetError) assetError = oneError;
-                    } else if (!assetError) {
-                        done++;
-                        transferred += data.length;
-                        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-                        if (now - lastUpdate >= 0.12 || done == sizes.count) {
-                            lastUpdate = now;
-                            reportAssets(now);
-                        }
-                    }
-                    [state unlock];
-                }
-            }];
+        reportAssets(started);
+        downloadBatch(pending, concurrency);
+        if (failures.count && !halted && !self.cancelRequested) {
+            retrying = YES;
+            reportAssets(NSProcessInfo.processInfo.systemUptime);
+            downloadBatch(failures.allKeys, MIN(4, concurrency));
         }
-        [assetQueue waitUntilAllOperationsAreFinished];
         if (self.cancelRequested) { finish(@"下载已取消"); return; }
-        if (assetError) { finish(assetError); return; }
+        if (done != sizes.count) {
+            NSString *reason = lastFailure.localizedDescription ?: @"有资源未完成下载";
+            finish([NSString stringWithFormat:@"已保存 %lu/%lu 个资源。%@。再次启动可继续下载。",
+                    (unsigned long)done, (unsigned long)sizes.count, reason]);
+            return;
+        }
+        NCLRLog(@"resource objects: BMCLAPI=%lu Mojang=%lu cache=%lu",
+                (unsigned long)mirrorCount, (unsigned long)officialCount, (unsigned long)cachedCount);
 
         dispatch_sync(dispatch_get_main_queue(), ^{ self.cancellable = NO; });
         if (self.cancelRequested) { finish(@"下载已取消"); return; }
@@ -8408,9 +8324,6 @@ static void NCLRTextInputEndHook(void) {
 @implementation NCLRAppDelegate
 - (BOOL)application:(UIApplication *)application
     didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
-    // Reconnect the background download session a previous launch left, so its
-    // delegate hears about the files it finished while the app was away.
-    (void)[NCLRBackgroundDownloads shared];
     NCLRInstallCrashHandlers();
     NCLRLog(@"launch iOS %@ model %@", UIDevice.currentDevice.systemVersion,
             UIDevice.currentDevice.model);
@@ -8435,16 +8348,6 @@ static void NCLRTextInputEndHook(void) {
 
 - (void)applicationDidEnterBackground:(UIApplication *)application {
     [[NCLRTextInput shared] end];
-}
-
-- (void)application:(UIApplication *)application
-    handleEventsForBackgroundURLSession:(NSString *)identifier
-    completionHandler:(void (^)(void))completionHandler {
-    if ([identifier isEqualToString:NCLRBackgroundSessionIdentifier]) {
-        [[NCLRBackgroundDownloads shared] handleEventsForBackgroundURLSession:completionHandler];
-    } else {
-        completionHandler();
-    }
 }
 
 - (void)audioSessionInterrupted:(NSNotification *)note {

@@ -93,6 +93,12 @@ nclr_compile_ios_sources "$MAIN_SOURCE" "$OUT/Objects"
     "$STATIC_LIB" \
     -o "$APP/$APP_NAME"
 
+if nclr_uses_swift_sidebar "$MAIN_SOURCE"; then
+    xcrun nm -m -U "$APP/$APP_NAME" > "$OUT/launcher-symbols.txt"
+    grep -Fq 'downloadSourceChanged:' "$OUT/launcher-symbols.txt"
+    grep -Fq -- '-[NCLRResourceDownloader fetchResource:' "$OUT/launcher-symbols.txt"
+fi
+
 cp "$INFO_PLIST" "$APP/Info.plist"
 nclr_stage_touchpad_resources "$MAIN_SOURCE" "$APP"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Info.plist"

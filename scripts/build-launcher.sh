@@ -68,6 +68,7 @@ digest = hashlib.sha256(ipa.read_bytes()).hexdigest()
 sources = [
     source, root / "ios/NCLRSidebar.swift", root / "ios/NCLRSidebar.h",
     root / "ios/NCLRTouchpad.m", root / "ios/NCLRTouchpad.h",
+    root / "ios/NCLRResourceDownloader.m", root / "ios/NCLRResourceDownloader.h",
     root / "assets/bedrock-touch/custom_button.png",
 ]
 with zipfile.ZipFile(ipa) as archive:
