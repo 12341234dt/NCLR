@@ -238,3 +238,35 @@ mod tests {
         assert!(!session.on_payload("minecraft:brand", &[]));
     }
 }
+
+/// 距离增益：0 距离满音量，到 `range` 衰减到 0（平方曲线，和手机原生模组一致）。
+///
+/// SVC 下行只给距离不给方向，所以客户端自己按这个曲线衰减，再居中播放；
+/// 这样音量是对的，方向等以后能把 UUID 映射到实体位置再交给引擎。
+pub fn proximity_gain(distance: f32, range: f32) -> f32 {
+    if !(range > 0.0) || distance < 0.0 || distance >= range {
+        return 0.0;
+    }
+    let t = distance / range;
+    1.0 - t * t
+}
+
+#[cfg(test)]
+mod gain_tests {
+    use super::*;
+
+    #[test]
+    fn full_volume_at_zero_and_silence_at_the_range() {
+        assert!((proximity_gain(0.0, 48.0) - 1.0).abs() < 1e-6);
+        assert_eq!(proximity_gain(48.0, 48.0), 0.0);
+        assert_eq!(proximity_gain(100.0, 48.0), 0.0);
+    }
+
+    #[test]
+    fn it_falls_with_distance() {
+        let near = proximity_gain(10.0, 48.0);
+        let far = proximity_gain(40.0, 48.0);
+        assert!(near > far && far > 0.0, "{near} {far}");
+        assert!((proximity_gain(24.0, 48.0) - 0.75).abs() < 1e-6, "half way is three quarters");
+    }
+}
