@@ -71,21 +71,32 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..996847f
+index 0000000..442fe63
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
-@@ -0,0 +1,26 @@
-+//! Simple Voice Chat client (game/voice.rs): control-plane handshake, then the
-+//! UDP audio link. The wire format lives in the `horizon-voice` crate.
+@@ -0,0 +1,108 @@
++//! Simple Voice Chat client (game/voice): control-plane handshake, the UDP audio
++//! link, and playback through the engine's own mixer.
++//!
++//! The wire format, crypto, Opus and the socket live in the `horizon-voice` crate;
++//! this module only connects them to the game: when the server answers the secret
++//! request we open the link, and every received frame is decoded and handed to
++//! [`Audio::push_voice`], which already does distance attenuation and panning.
++use std::net::ToSocketAddrs;
++
 +use horizon_protocol::packets::configuration::CustomPayload;
 +use horizon_protocol::packets::play::Serverbound;
 +
++/// Mixer id this client's audio is filed under.
++const MOD_ID: &str = "nclrvoice";
++
 +impl super::Game<'_> {
-+    /// Once per tick: ask the server for a voice secret as soon as we are in play,
-+    /// and start the audio link when it answers (`voice_payload`).
++    /// Once per tick: ask for the secret, open the link, pump the socket.
 +    pub(super) fn tick_voice(&mut self) {
 +        if self.remote.is_none() {
 +            self.voice.reset();
++            self.voice_link = None;
++            self.voice_decoder = None;
 +            return;
 +        }
 +        if let Some((channel, payload)) = self.voice.poll_request() {
@@ -94,10 +105,81 @@ index 0000000..996847f
 +                data: payload,
 +            }));
 +        }
++        if self.voice_link.is_none() {
++            if let Some(secret) = self.voice.secret().cloned() {
++                self.start_voice_link(&secret);
++            }
++        }
++        self.pump_voice();
 +    }
 +
 +    /// A `voicechat:*` payload from the server.
 +    pub(super) fn voice_payload(&mut self, payload: &CustomPayload) {
 +        self.voice.on_payload(&payload.channel, &payload.data);
++    }
++
++    fn start_voice_link(&mut self, secret: &horizon_voice::control::SecretInfo) {
++        let host = if secret.voice_host.is_empty() {
++            self.server_address().map(str::to_owned)
++        } else {
++            Some(secret.voice_host.clone())
++        };
++        let Some(host) = host else { return };
++        let Ok(mut addresses) = (host.as_str(), secret.port as u16).to_socket_addrs() else { return };
++        let Some(address) = addresses.next() else { return };
++        let Some(key) = horizon_voice::crypto::Secret::from_bytes(&secret.key) else { return };
++        let Ok(link) = horizon_voice::link::Link::connect(address, key, secret.player) else { return };
++        if link.authenticate().is_err() {
++            return;
++        }
++        self.voice_link = Some(link);
++        self.voice_decoder = horizon_voice::codec::Decoder::new().ok();
++    }
++
++    fn pump_voice(&mut self) {
++        for _ in 0..32 {
++            let event = match self.voice_link.as_mut() {
++                Some(link) => link.recv(),
++                None => None,
++            };
++            let Some(event) = event else { break };
++            match event {
++                horizon_voice::link::Event::Sound(sound) => self.play_voice(sound),
++                horizon_voice::link::Event::Authenticated => {}
++                horizon_voice::link::Event::KeepAlive => {
++                    if let Some(link) = self.voice_link.as_ref() {
++                        let _ = link.keep_alive();
++                    }
++                }
++                horizon_voice::link::Event::ConnectionCheck => {
++                    if let Some(link) = self.voice_link.as_ref() {
++                        let _ = link.connection_check_ack();
++                    }
++                }
++            }
++        }
++    }
++
++    fn play_voice(&mut self, sound: horizon_voice::packet::Sound) {
++        let Some(decoder) = self.voice_decoder.as_mut() else { return };
++        let Ok(pcm) = decoder.decode(&sound.data) else { return };
++        let samples = pcm.to_vec();
++        // Group audio is deliberately not attenuated; a nearby player's audio is placed
++        // `distance` away from the listener along +X, so the mixer's attenuation is the
++        // distance the server actually measured.
++        let at = if sound.is_group() {
++            None
++        } else {
++            self.eye_position().map(|eye| {
++                [eye[0] + f64::from(sound.distance.unwrap_or(0.0)), eye[1], eye[2]]
++            })
++        };
++        self.audio.push_voice(
++            MOD_ID,
++            sound.sender,
++            &samples,
++            horizon_voice::codec::RATE as u32,
++            at,
++        );
 +    }
 +}
