@@ -64,6 +64,12 @@ impl Link {
     }
 
     /// 回服务端的连通性检查（type 10）。
+    /// Ask the server to promote this connection (type 9). Until it answers with an
+    /// ack the server keeps the player in `unCheckedConnections` and forwards no audio.
+    pub fn connection_check(&self) -> io::Result<()> {
+        self.send_payload(&packet::connection_check())
+    }
+
     pub fn connection_check_ack(&self) -> io::Result<()> {
         self.send_payload(&[PacketKind::ConnectionCheckAck.to_byte()])
     }
@@ -89,6 +95,8 @@ impl Link {
             PacketKind::AuthenticateAck => Some(Event::Authenticated),
             PacketKind::KeepAlive => Some(Event::KeepAlive),
             PacketKind::ConnectionCheck => Some(Event::ConnectionCheck),
+            // The ack to our check is the server's confirmation: audio may flow now.
+            PacketKind::ConnectionCheckAck => Some(Event::Authenticated),
             PacketKind::PlayerSound | PacketKind::GroupSound | PacketKind::LocationSound => {
                 packet::decode_sound(&plaintext).map(Event::Sound)
             }

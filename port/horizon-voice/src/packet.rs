@@ -185,6 +185,12 @@ pub fn keep_alive() -> Vec<u8> {
     vec![PacketKind::KeepAlive.to_byte()]
 }
 
+/// Connection check (type 9): the server promotes the connection and starts
+/// forwarding audio only after the client asks with this packet.
+pub fn connection_check() -> Vec<u8> {
+    vec![PacketKind::ConnectionCheck.to_byte()]
+}
+
 /// Ping（type 7）：`UUID id` + `i64 timestamp`。
 pub fn ping(id: u128, timestamp: i64) -> Vec<u8> {
     let mut out = Vec::with_capacity(1 + 16 + 8);
