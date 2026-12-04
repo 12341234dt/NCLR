@@ -659,6 +659,9 @@ static size_t NCLRVoiceMicCapacity = 0;
 static size_t NCLRVoiceMicHead = 0;
 static size_t NCLRVoiceMicCount = 0;
 static int NCLRVoiceMicRate = 0;
+// The engine encodes 48 kHz mono; a 44.1 kHz microphone would play back at the wrong
+// speed and pitch, which is heard as a muffled, unclear voice.
+static AVAudioConverter *NCLRVoiceMicConverter = nil;
 
 static void NCLRVoiceMicWrite(const float *frames, size_t count) {
     if (count == 0) return;
@@ -697,11 +700,47 @@ int nclr_voice_mic_start(int sample_rate) {
         NCLRVoiceMicRing = NULL;
         return 0;
     }
-    NCLRVoiceMicRate = (int)(format.sampleRate + 0.5);
+    AVAudioFormat *target = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:48000.0
+                                                                           channels:1];
+    NCLRVoiceMicConverter = nil;
+    if (fabs(format.sampleRate - 48000.0) > 0.5 || format.channelCount != 1) {
+        NCLRVoiceMicConverter = [[AVAudioConverter alloc] initFromFormat:format toFormat:target];
+        NCLRLog(@"voice: microphone %.0f Hz %u ch -> 48 kHz mono (%@)",
+                format.sampleRate, (unsigned)format.channelCount,
+                NCLRVoiceMicConverter ? @"resampling" : @"converter refused");
+    }
+    // Always report 48 kHz: `target` is what the ring holds.
+    NCLRVoiceMicRate = 48000;
     [input installTapOnBus:0 bufferSize:480 format:format
                      block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
         if (buffer.floatChannelData == NULL || buffer.frameLength == 0) return;
-        NCLRVoiceMicWrite(buffer.floatChannelData[0], (size_t)buffer.frameLength);
+        if (NCLRVoiceMicConverter == nil) {
+            NCLRVoiceMicWrite(buffer.floatChannelData[0], (size_t)buffer.frameLength);
+            return;
+        }
+        AVAudioFrameCount capacity =
+            (AVAudioFrameCount)((double)buffer.frameLength * 48000.0 / format.sampleRate) + 128;
+        AVAudioPCMBuffer *converted = [[AVAudioPCMBuffer alloc] initWithPCMFormat:target
+                                                                    frameCapacity:capacity];
+        if (converted == nil) return;
+        __block BOOL supplied = NO;
+        NSError *convertError = nil;
+        AVAudioConverterInputBlock source =
+            ^AVAudioBuffer *(AVAudioPacketCount wanted, AVAudioConverterInputStatus *status) {
+            if (supplied) {
+                *status = AVAudioConverterInputStatus_NoDataNow;
+                return nil;
+            }
+            supplied = YES;
+            *status = AVAudioConverterInputStatus_HaveData;
+            return buffer;
+        };
+        [NCLRVoiceMicConverter convertToBuffer:converted
+                                         error:&convertError
+                                withInputFromBlock:source];
+        if (converted.floatChannelData != NULL && converted.frameLength > 0) {
+            NCLRVoiceMicWrite(converted.floatChannelData[0], (size_t)converted.frameLength);
+        }
     }];
     NSError *error = nil;
     if (![engine startAndReturnError:&error]) {
