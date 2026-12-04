@@ -1082,6 +1082,15 @@ static BOOL NCLRNeedsTouchBridge(void) {
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
+    static NSInteger began;
+    if (began < 3) {
+        began++;
+        UITouch *first = touches.anyObject;
+        NCLRLog(@"touch bridge: began view=%@ window=%@ key=%d",
+                first ? NSStringFromClass(first.view.class) : @"none",
+                first ? NSStringFromClass(first.window.class) : @"none",
+                self.view.window.isKeyWindow);
+    }
     UIView *view = self.gameView;
     UIWindow *window = view.window;
     // `send_touch` drops the event when winit has no key window; a finger is
@@ -1141,6 +1150,13 @@ static BOOL NCLRNeedsTouchBridge(void) {
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
        shouldReceiveTouch:(UITouch *)touch {
     (void)gestureRecognizer;
+    static NSInteger asked;
+    if (asked < 5) {
+        asked++;
+        NCLRLog(@"touch bridge: shouldReceive view=%@ window=%@",
+                NSStringFromClass(touch.view.class),
+                NSStringFromClass(touch.window.class));
+    }
     if ([touch.view isKindOfClass:UITextView.class]) return NO;
     if ([touch.view isKindOfClass:UITextField.class]) return NO;
     return YES;
@@ -1591,26 +1607,27 @@ static BOOL NCLRNeedsTouchBridge(void) {
     }
     if ([window.rootViewController isKindOfClass:UIAlertController.class]) return;
     UIView *game = NCLRFindGameView(window);
-    // The recognizer lives on the view the finger actually hits. A window
-    // gesture can miss the touch on iOS 17/18 (the window need not be key and
-    // the scene may nest winit's view); the view is in the hit-test chain.
-    UIView *target = game ?: window;
+    // The recognizer lives on the window so it sees every touch that hits any
+    // subview, including a winit view whose own delivery is broken on 17/18.
+    // Coordinates still come from the game view when it can be found.
     window.userInteractionEnabled = YES;
-    target.userInteractionEnabled = YES;
-    target.multipleTouchEnabled = YES;
+    if (game) {
+        game.userInteractionEnabled = YES;
+        game.multipleTouchEnabled = YES;
+    }
     if (!window.isKeyWindow) {
         [window makeKeyWindow];
         NCLRLog(@"touch bridge: made the game window key");
     }
     if (self.touchForwarder && self.touchForwarderWindow == window &&
-        self.touchForwarder.view == target) {
-        self.touchForwarder.gameView = target;
+        self.touchForwarder.view == window) {
+        self.touchForwarder.gameView = game ?: window;
         return;
     }
     [self removeTouchBridge];
     NCLRTouchForwarder *forwarder =
         [[NCLRTouchForwarder alloc] initWithTarget:nil action:nil];
-    forwarder.gameView = target;
+    forwarder.gameView = game ?: window;
     forwarder.cancelsTouchesInView = YES;
     // Delay the view's own copy until this recognizer fails, and it never
     // fails: it enters Began on the first touch. Without the delay the winit
@@ -1619,14 +1636,14 @@ static BOOL NCLRNeedsTouchBridge(void) {
     forwarder.delaysTouchesBegan = YES;
     forwarder.delaysTouchesEnded = NO;
     forwarder.delegate = forwarder;
-    [target addGestureRecognizer:forwarder];
+    [window addGestureRecognizer:forwarder];
     self.touchForwarder = forwarder;
     self.touchForwarderWindow = window;
     if (!self.touchBridgeLogged) {
         self.touchBridgeLogged = YES;
         NCLRLog(@"touch bridge: iOS %ld target=%@ viewClass=%@ key=%d",
                 (long)NSProcessInfo.processInfo.operatingSystemVersion.majorVersion,
-                NSStringFromClass(target.class),
+                NSStringFromClass(window.class),
                 game ? NSStringFromClass(game.class) : @"none",
                 window.isKeyWindow);
     }
