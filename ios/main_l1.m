@@ -38,6 +38,7 @@ extern void horizon_ios_gamepad_state(uint32_t buttons, float left_x, float left
 extern void horizon_ios_set_gamepad_attached(int attached);
 extern void horizon_ios_text_commit(const char *text);
 extern void horizon_ios_set_text_input_hooks(void (*begin)(void), void (*end)(void));
+extern void horizon_ios_touch(uint64_t touch_id, int phase, double x, double y);
 
 static BOOL NCLRPointerLockWanted = NO;
 static BOOL NCLRHardwareGameActive = NO;
@@ -394,6 +395,13 @@ static NSString *NCLRDocuments(void) {
     NSArray<NSString *> *paths =
         NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     return paths.firstObject ?: NSTemporaryDirectory();
+}
+
+/// A user-visible switch: dropping a file into Documents (Files app, no
+/// rebuild) flips a diagnostic or compatibility behaviour on one device.
+static BOOL NCLRFlagFile(NSString *name) {
+    return [[NSFileManager defaultManager]
+        fileExistsAtPath:[NCLRDocuments() stringByAppendingPathComponent:name]];
 }
 
 #pragma mark - Startup diagnostics
@@ -892,6 +900,175 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 }
 @end
 
+/// winit's view can render without ever receiving a touch on some iOS 17/18
+/// devices (the surface is there, nothing responds). The window-level forwarder
+/// is installed there by default; `disable-touch-bridge.txt` turns it off and
+/// `force-touch-bridge.txt` turns it on for any version, without a rebuild.
+static BOOL NCLRNeedsTouchBridge(void) {
+    static BOOL enabled;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSInteger major = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+        enabled = major >= 16;
+        if (NCLRFlagFile(@"disable-touch-bridge.txt")) {
+            enabled = NO;
+        }
+        if (NCLRFlagFile(@"force-touch-bridge.txt")) {
+            enabled = YES;
+        }
+    });
+    return enabled;
+}
+
+/// The engine's `WindowEvent::Touch` comes from this recognizer: it takes every
+/// finger before the view sees it, cancels the view's copy and injects the
+/// synthetic event through `horizon_ios_touch`. UIKit overlays such as the
+/// shell's IME text view are left alone.
+@interface NCLRTouchForwarder : UIGestureRecognizer <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) UIView *gameView;
+@property (nonatomic, assign) NSInteger activeCount;
+/// The synthetic ids still down. UIKit can drop the end of a finger (a system
+/// edge gesture, a call banner, the recognizer being reset); every one of them
+/// must be cancelled or the engine keeps the touch contact's hold (mining a
+/// block forever) after the finger has gone.
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *activeTouches;
+- (void)forwardTouches:(NSSet<UITouch *> *)touches phase:(NSInteger)phase;
+- (void)cancelActiveTouches;
+@end
+
+@implementation NCLRTouchForwarder
+- (NSMutableSet<NSNumber *> *)activeTouches {
+    if (!_activeTouches) _activeTouches = [NSMutableSet set];
+    return _activeTouches;
+}
+
+- (void)forwardTouches:(NSSet<UITouch *> *)touches phase:(NSInteger)phase {
+    UIView *view = self.gameView;
+    if (!view) return;
+    UIScreen *screen = view.window.screen ?: UIScreen.mainScreen;
+    CGFloat scale = screen.scale > 0.0 ? screen.scale : 1.0;
+    for (UITouch *touch in touches) {
+        CGPoint point = [touch locationInView:view];
+        // Winit's real touches use the UITouch pointer as their id. The high
+        // bit keeps the synthetic ids apart from the cancellation events the
+        // canceled view still sends for the same pointers.
+        uint64_t touch_id = 0x8000000000000000ULL | (uint64_t)(uintptr_t)touch;
+        NSNumber *key = @((uintptr_t)touch);
+        if (phase == 0) {
+            [self.activeTouches addObject:key];
+        } else if (phase == 2 || phase == 3) {
+            [self.activeTouches removeObject:key];
+        }
+        horizon_ios_touch(touch_id, phase, point.x * scale, point.y * scale);
+    }
+}
+
+- (void)cancelActiveTouches {
+    for (NSNumber *key in self.activeTouches) {
+        uint64_t touch_id = 0x8000000000000000ULL | (uint64_t)key.unsignedLongLongValue;
+        horizon_ios_touch(touch_id, 3, 0.0, 0.0);
+    }
+    [self.activeTouches removeAllObjects];
+    self.activeCount = 0;
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    static NSInteger began;
+    if (began < 3) {
+        began++;
+        UITouch *first = touches.anyObject;
+        NCLRLog(@"touch bridge: began view=%@ window=%@ key=%d",
+                first ? NSStringFromClass(first.view.class) : @"none",
+                first ? NSStringFromClass(first.window.class) : @"none",
+                self.view.window.isKeyWindow);
+    }
+    UIView *view = self.gameView;
+    UIWindow *window = view.window;
+    // `send_touch` drops the event when winit has no key window; a finger is
+    // also the user gesture that may legally make the game's window key again.
+    if (window && !window.isKeyWindow) {
+        [window makeKeyWindow];
+    }
+    if (!view) {
+        // Never cancel a finger we cannot replace.
+        self.cancelsTouchesInView = NO;
+        [self setState:UIGestureRecognizerStateFailed];
+        NCLRLog(@"touch bridge: dropped a touch (no target)");
+        return;
+    }
+    self.cancelsTouchesInView = YES;
+    [self forwardTouches:touches phase:0];
+    self.activeCount += (NSInteger)touches.count;
+    [self setState:self.state == UIGestureRecognizerStatePossible
+        ? UIGestureRecognizerStateBegan
+        : UIGestureRecognizerStateChanged];
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    [self forwardTouches:touches phase:1];
+    [self setState:UIGestureRecognizerStateChanged];
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    [self forwardTouches:touches phase:2];
+    self.activeCount -= (NSInteger)touches.count;
+    if (self.activeCount <= 0) {
+        self.activeCount = 0;
+        [self setState:UIGestureRecognizerStateEnded];
+    }
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    [self forwardTouches:touches phase:3];
+    self.activeCount -= (NSInteger)touches.count;
+    if (self.activeCount <= 0) {
+        self.activeCount = 0;
+        [self setState:UIGestureRecognizerStateCancelled];
+    }
+}
+
+- (void)reset {
+    // Every forwarded finger must be cancelled: a hold (mining, eating) that
+    // never saw its end would otherwise keep the button down after the finger
+    // is gone. UIKit calls this when the recognizer ends or is torn down.
+    [self cancelActiveTouches];
+    [super reset];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+       shouldReceiveTouch:(UITouch *)touch {
+    (void)gestureRecognizer;
+    static NSInteger asked;
+    if (asked < 6) {
+        asked++;
+        NCLRLog(@"touch bridge: shouldReceive view=%@ window=%@ type=%ld",
+                NSStringFromClass(touch.view.class),
+                NSStringFromClass(touch.window.class),
+                (long)touch.type);
+    }
+    // Only real fingers (and Pencil) belong to the touch layer. A mouse or
+    // trackpad click arrives as an indirect-pointer touch; forwarding it made
+    // the mouse fight the touch controls: clicks became taps and look doubled.
+    if (touch.type != UITouchTypeDirect && touch.type != UITouchTypePencil) {
+        return NO;
+    }
+    if ([touch.view isKindOfClass:UITextView.class]) return NO;
+    if ([touch.view isKindOfClass:UITextField.class]) return NO;
+    return YES;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    (void)gestureRecognizer;
+    (void)other;
+    return YES;
+}
+@end
+
 @interface NCLRHardwareInput : NSObject
 @property (nonatomic, strong) GCKeyboard *keyboard;
 @property (nonatomic, strong) GCMouse *mouse;
@@ -924,6 +1101,10 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 @property (nonatomic, assign) NSTimeInterval lastAbsoluteTime;
 @property (nonatomic, assign) NSTimeInterval lastAbsoluteMoveTime;
 @property (nonatomic, strong) NSTimer *buttonWatch;
+/// The iOS 17/18 window-level touch bridge, when it is installed.
+@property (nonatomic, strong) NCLRTouchForwarder *touchForwarder;
+@property (nonatomic, weak) UIWindow *touchForwarderWindow;
+@property (nonatomic, assign) BOOL touchBridgeLogged;
 + (instancetype)shared;
 - (void)start;
 - (void)stop;
@@ -939,6 +1120,10 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 - (void)syncSystemPointerHidden;
 - (void)ensureHoverForView:(UIView *)view;
 - (void)sampleGamepad;
+- (void)ensureTouchBridge;
+- (void)ensureTouchBridgeOnWindow:(UIWindow *)window;
+- (void)removeTouchBridge;
+- (UIWindow *)keyWindowForPointer;
 @end
 
 @implementation NCLRHardwareInput
@@ -1018,6 +1203,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     self.buttonWatch = nil;
     [NSNotificationCenter.defaultCenter removeObserver:self];
     NCLRSystemPointerHidden = NO;
+    [self removeTouchBridge];
     [self.pointerDot removeFromSuperview];
     self.pointerDot = nil;
     NCLRPointerLockWanted = NO;
@@ -1065,6 +1251,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 
 - (void)refreshDevices {
     NCLRRestoreVisibleKeyWindow();
+    [self ensureTouchBridge];
     GCKeyboard *keyboard = GCKeyboard.coalescedKeyboard;
     GCMouse *mouse = GCMouse.current;
     if (!mouse) {
@@ -1172,6 +1359,80 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     return view ?: window;
 }
 
+- (void)removeTouchBridge {
+    if (self.touchForwarder) {
+        // A finger still down when the bridge goes away (Quit Game, the window
+        // being replaced) would otherwise stay held in the engine: cancel it
+        // first, then remove the recognizer.
+        [self.touchForwarder cancelActiveTouches];
+        [self.touchForwarder.view removeGestureRecognizer:self.touchForwarder];
+        self.touchForwarder = nil;
+    }
+    self.touchForwarderWindow = nil;
+}
+
+/// Installs the bridge on one window: both the key-window notification (with
+/// the window UIKit just named) and the watchdog (whatever the scene list
+/// reports) use it, so a window created a moment ago does not depend on the
+/// scene list catching up.
+- (void)ensureTouchBridgeOnWindow:(UIWindow *)window {
+    if (!NCLRNeedsTouchBridge()) return;
+    if (!window || window.hidden || window.alpha < 0.01) {
+        static BOOL logged;
+        if (!logged && self.running) {
+            logged = YES;
+            NCLRLog(@"touch bridge: no visible window yet");
+        }
+        return;
+    }
+    if ([window.rootViewController isKindOfClass:UIAlertController.class]) return;
+    UIView *game = window.rootViewController.view;
+    // The recognizer lives on the window so it sees every touch that hits any
+    // subview, including a winit view whose own delivery is broken on 17/18.
+    // Coordinates still come from the game view when it can be found.
+    window.userInteractionEnabled = YES;
+    if (game) {
+        game.userInteractionEnabled = YES;
+        game.multipleTouchEnabled = YES;
+    }
+    if (!window.isKeyWindow) {
+        [window makeKeyWindow];
+        NCLRLog(@"touch bridge: made the game window key");
+    }
+    if (self.touchForwarder && self.touchForwarderWindow == window &&
+        self.touchForwarder.view == window) {
+        self.touchForwarder.gameView = game ?: window;
+        return;
+    }
+    [self removeTouchBridge];
+    NCLRTouchForwarder *forwarder =
+        [[NCLRTouchForwarder alloc] initWithTarget:nil action:nil];
+    forwarder.gameView = game ?: window;
+    forwarder.cancelsTouchesInView = YES;
+    // Delay the view's own copy until this recognizer fails, and it never
+    // fails: it enters Began on the first touch. Without the delay the winit
+    // view also got `touchesBegan` before the cancellation arrived, so one tap
+    // was delivered twice.
+    forwarder.delaysTouchesBegan = YES;
+    forwarder.delaysTouchesEnded = NO;
+    forwarder.delegate = forwarder;
+    [window addGestureRecognizer:forwarder];
+    self.touchForwarder = forwarder;
+    self.touchForwarderWindow = window;
+    if (!self.touchBridgeLogged) {
+        self.touchBridgeLogged = YES;
+        NCLRLog(@"touch bridge: iOS %ld target=%@ viewClass=%@ key=%d",
+                (long)NSProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                NSStringFromClass(window.class),
+                game ? NSStringFromClass(game.class) : @"none",
+                window.isKeyWindow);
+    }
+}
+
+- (void)ensureTouchBridge {
+    [self ensureTouchBridgeOnWindow:[self keyWindowForPointer]];
+}
+
 - (void)pointerLockStateChanged:(NSNotification *)note {
     (void)note;
     // The system drops the lock by itself (its own release gesture, a scene
@@ -1181,7 +1442,11 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 }
 
 - (void)windowBecameKey:(NSNotification *)note {
-    (void)note;
+    // UIKit names the window that just became key. Using it directly avoids
+    // depending on the scene list already naming a window created a moment ago.
+    UIWindow *window = [note.object isKindOfClass:UIWindow.class]
+        ? (UIWindow *)note.object : nil;
+    [self ensureTouchBridgeOnWindow:window ?: [self keyWindowForPointer]];
     if (self.lockDesired) {
         [self requestPointerLock];
     }

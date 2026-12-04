@@ -12,7 +12,7 @@ use super::DEVICE_ID;
 use crate::dpi::PhysicalPosition;
 use crate::event::{
     DeviceEvent, ElementState, Event, Ime, KeyEvent, Modifiers, MouseButton, MouseScrollDelta,
-    TouchPhase, WindowEvent,
+    Touch, TouchPhase, WindowEvent,
 };
 use crate::keyboard::{
     Key, KeyCode, KeyLocation, ModifiersState, NamedKey, PhysicalKey,
@@ -221,6 +221,39 @@ pub(crate) fn send_mouse_motion(dx: f64, dy: f64, x: f64, y: f64) {
                 },
             }),
         ],
+    );
+}
+
+/// A touch the shell's window-level forwarder took over: id, phase (0 started,
+/// 1 moved, 2 ended, 3 cancelled) and physical pixels. Used when iOS 17/18
+/// does not deliver touches to the winit view itself.
+pub(crate) fn send_touch(id: u64, phase: u8, x: f64, y: f64) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        eprintln!("Horizon: shell touch dropped (off the main thread)");
+        return;
+    };
+    let Some(window_id) = app_state::key_window_id() else {
+        eprintln!("Horizon: shell touch dropped (no key window)");
+        return;
+    };
+    let phase = match phase {
+        0 => TouchPhase::Started,
+        1 => TouchPhase::Moved,
+        2 => TouchPhase::Ended,
+        _ => TouchPhase::Cancelled,
+    };
+    app_state::handle_nonuser_event(
+        mtm,
+        EventWrapper::StaticEvent(Event::WindowEvent {
+            window_id,
+            event: WindowEvent::Touch(Touch {
+                device_id: DEVICE_ID,
+                phase,
+                location: PhysicalPosition::new(x, y),
+                force: None,
+                id,
+            }),
+        }),
     );
 }
 

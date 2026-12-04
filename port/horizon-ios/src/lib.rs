@@ -158,6 +158,31 @@ pub extern "C" fn horizon_ios_set_text_input_hooks(
     let _ = (begin, end);
 }
 
+/// A touch from the shell's window-level forwarder: id, phase (0 started,
+/// 1 moved, 2 ended, 3 cancelled) and physical pixels. Used when iOS 17/18
+/// does not deliver touches to winit's view itself.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_touch(id: u64, phase: i32, x: f64, y: f64) {
+    #[cfg(target_os = "ios")]
+    {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        // The shell's bridge already logs that it forwarded; this line proves
+        // the event crossed the C ABI into winit's queue. stderr is redirected
+        // to Documents/engine.log while the engine runs.
+        static STARTS: AtomicU32 = AtomicU32::new(0);
+        let phase = phase.clamp(0, 3) as u8;
+        if phase == 0 {
+            let count = STARTS.fetch_add(1, Ordering::Relaxed);
+            if count < 10 {
+                eprintln!("Horizon: shell touch start id={id} at {x:.0},{y:.0} (#{count})");
+            }
+        }
+        winit::platform::ios::send_touch(id, phase, x, y);
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = (id, phase, x, y);
+}
+
 /// Returns a NUL-terminated UTF-8 diagnostics string owned by this library.
 ///
 /// The pointer stays valid for the lifetime of the process.
