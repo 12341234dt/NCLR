@@ -102,6 +102,26 @@ pub extern "C" fn horizon_ios_hardware_mouse_scroll(dx: f64, dy: f64) {
     let _ = (dx, dy);
 }
 
+/// Full state of the current iOS GameController extended gamepad. The bit
+/// positions follow `gamepad::Button` in Horizon.
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_gamepad_state(
+    buttons: u32,
+    left_x: f32,
+    left_y: f32,
+    right_x: f32,
+    right_y: f32,
+    left_trigger: f32,
+    right_trigger: f32,
+) {
+    #[cfg(target_os = "ios")]
+    horizon_client::entry::set_ios_gamepad_state(
+        buttons, [left_x, left_y], [right_x, right_y], [left_trigger, right_trigger],
+    );
+    #[cfg(not(target_os = "ios"))]
+    let _ = (buttons, left_x, left_y, right_x, right_y, left_trigger, right_trigger);
+}
+
 /// Committed text from the shell's IME view. The game sees the same
 /// `WindowEvent::Ime(Commit)` a desktop input method sends, so the text lands
 /// in the focused box through `ime_commit` (dialog fields and Chinese both).

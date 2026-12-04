@@ -100,6 +100,7 @@ touch_patches=(
     ios-frame-generation
     ios-title-touch
     ios-input-audit
+    ios-controller
 )
 removed_touch_patches=()
 restore_touch_overlay() {

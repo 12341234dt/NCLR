@@ -32,6 +32,9 @@ extern void horizon_ios_hardware_key(uint16_t usage, int pressed, int repeat, ui
 extern void horizon_ios_hardware_mouse_motion(double dx, double dy, double x, double y);
 extern void horizon_ios_hardware_mouse_button(int button, int pressed);
 extern void horizon_ios_hardware_mouse_scroll(double dx, double dy);
+extern void horizon_ios_gamepad_state(uint32_t buttons, float left_x, float left_y,
+                                      float right_x, float right_y, float left_trigger,
+                                      float right_trigger);
 extern void horizon_ios_text_commit(const char *text);
 extern void horizon_ios_set_text_input_hooks(void (*begin)(void), void (*end)(void));
 
@@ -861,7 +864,12 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
                          styleForRegion:(UIPointerRegion *)region {
     (void)interaction;
     (void)region;
-    return NCLRSystemPointerHidden ? [UIPointerStyle hiddenPointerStyle] : nil;
+    if (!NCLRSystemPointerHidden) return nil;
+    // Let iPadOS move the small pointer itself. Hiding its pointer and drawing
+    // a separate UIView left a frozen dot whenever hover reports paused.
+    UIPointerShape *dot = [UIPointerShape shapeWithRoundedRect:CGRectMake(-3, -3, 6, 6)
+                                                  cornerRadius:3];
+    return [UIPointerStyle styleWithShape:dot constrainedAxes:UIAxisNeither];
 }
 
 /// `UIPointerInteraction` only asks for a region when UIKit needs one, so motion
@@ -886,9 +894,11 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 @interface NCLRHardwareInput : NSObject
 @property (nonatomic, strong) GCKeyboard *keyboard;
 @property (nonatomic, strong) GCMouse *mouse;
+@property (nonatomic, strong) GCController *gamepad;
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *keysDown;
 @property (nonatomic, assign) BOOL capsLock;
 @property (nonatomic, assign) BOOL cursorReady;
+@property (nonatomic, assign) BOOL pointerTracked;
 @property (nonatomic, assign) CGPoint cursor;
 @property (nonatomic, assign) CGSize cursorBounds;
 @property (nonatomic, assign) BOOL running;
@@ -911,6 +921,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 @property (nonatomic, assign) CGPoint lastAbsolutePixel;
 @property (nonatomic, assign) BOOL hasAbsolutePixel;
 @property (nonatomic, assign) NSTimeInterval lastAbsoluteTime;
+@property (nonatomic, assign) NSTimeInterval lastAbsoluteMoveTime;
 @property (nonatomic, strong) NSTimer *buttonWatch;
 + (instancetype)shared;
 - (void)start;
@@ -926,6 +937,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 - (void)updateLockState;
 - (void)syncSystemPointerHidden;
 - (void)ensureHoverForView:(UIView *)view;
+- (void)sampleGamepad;
 @end
 
 @implementation NCLRHardwareInput
@@ -957,6 +969,10 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
                    name:GCMouseDidConnectNotification object:nil];
     [center addObserver:self selector:@selector(devicesChanged:)
                    name:GCMouseDidDisconnectNotification object:nil];
+    [center addObserver:self selector:@selector(devicesChanged:)
+                   name:GCControllerDidConnectNotification object:nil];
+    [center addObserver:self selector:@selector(devicesChanged:)
+                   name:GCControllerDidDisconnectNotification object:nil];
     [center addObserver:self selector:@selector(devicesChanged:)
                    name:UIApplicationDidBecomeActiveNotification object:nil];
     [center addObserver:self selector:@selector(devicesChanged:)
@@ -1006,6 +1022,9 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     NCLRPointerLockWanted = NO;
     [self detachKeyboard:YES];
     [self detachMouse];
+    self.gamepad.extendedGamepad.valueChangedHandler = nil;
+    self.gamepad = nil;
+    horizon_ios_gamepad_state(0, 0, 0, 0, 0, 0, 0);
     if (self.pointerHiding) {
         [self.pointerHidingView removeInteraction:self.pointerHiding];
     }
@@ -1031,6 +1050,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
             }
         }
         [self.keysDown removeAllObjects];
+        horizon_ios_gamepad_state(0, 0, 0, 0, 0, 0, 0);
     }
     __weak typeof(self) weakSelf = self;
     NCLRRunOnMain(^{ [weakSelf refreshDevices]; });
@@ -1067,12 +1087,62 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
         self.mouse = wantedMouse;
         [self attachMouse:wantedMouse];
     }
+    GCController *pad = GCController.current;
+    if (!pad.extendedGamepad) {
+        pad = nil;
+        for (GCController *candidate in GCController.controllers) {
+            if (candidate.extendedGamepad) { pad = candidate; break; }
+        }
+    }
+    if (pad != self.gamepad) {
+        self.gamepad.extendedGamepad.valueChangedHandler = nil;
+        self.gamepad = pad;
+        if (pad) {
+            pad.handlerQueue = dispatch_get_main_queue();
+            __weak typeof(self) weakSelf = self;
+            pad.extendedGamepad.valueChangedHandler = ^(GCExtendedGamepad *profile, GCControllerElement *element) {
+                (void)profile; (void)element;
+                [weakSelf sampleGamepad];
+            };
+        }
+        [self sampleGamepad];
+    }
     BOOL hasKeyboard = self.keyboard != nil;
     BOOL hasMouse = self.mouse != nil;
     horizon_ios_set_hardware_input((hasKeyboard || hasMouse) ? 1 : 0, hasMouse ? 1 : 0);
     [self refreshPointerLock];
     [self syncSystemPointerHidden];
     [self reconcileButtons];
+    [self sampleGamepad];
+}
+
+- (void)sampleGamepad {
+    GCExtendedGamepad *pad = self.gamepad.extendedGamepad;
+    if (!pad || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+        horizon_ios_gamepad_state(0, 0, 0, 0, 0, 0, 0);
+        return;
+    }
+    uint32_t buttons = 0;
+#define NCLR_PAD_BIT(index, down) do { if (down) buttons |= (1u << (index)); } while (0)
+    NCLR_PAD_BIT(0, pad.buttonA.isPressed);
+    NCLR_PAD_BIT(1, pad.buttonB.isPressed);
+    NCLR_PAD_BIT(2, pad.buttonX.isPressed);
+    NCLR_PAD_BIT(3, pad.buttonY.isPressed);
+    NCLR_PAD_BIT(4, pad.leftShoulder.isPressed);
+    NCLR_PAD_BIT(5, pad.rightShoulder.isPressed);
+    NCLR_PAD_BIT(8, pad.buttonOptions.isPressed);
+    NCLR_PAD_BIT(9, pad.buttonMenu.isPressed);
+    NCLR_PAD_BIT(10, pad.leftThumbstickButton.isPressed);
+    NCLR_PAD_BIT(11, pad.rightThumbstickButton.isPressed);
+    NCLR_PAD_BIT(12, pad.dpad.up.isPressed);
+    NCLR_PAD_BIT(13, pad.dpad.down.isPressed);
+    NCLR_PAD_BIT(14, pad.dpad.left.isPressed);
+    NCLR_PAD_BIT(15, pad.dpad.right.isPressed);
+#undef NCLR_PAD_BIT
+    horizon_ios_gamepad_state(buttons,
+        pad.leftThumbstick.xAxis.value, pad.leftThumbstick.yAxis.value,
+        pad.rightThumbstick.xAxis.value, pad.rightThumbstick.yAxis.value,
+        pad.leftTrigger.value, pad.rightTrigger.value);
 }
 
 - (UIWindow *)keyWindowForPointer {
@@ -1114,7 +1184,9 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     }
     // The window may have been missing when start() first attached the pointer
     // gesture; make sure it is on the view before the state is read.
-    [self ensureHoverForView:[self pointerTargetView]];
+    if (self.mouse && UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPad) {
+        [self ensureHoverForView:[self pointerTargetView]];
+    }
     [self updateLockState];
 }
 
@@ -1240,8 +1312,24 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 
 - (void)syncSystemPointerHidden {
     UIView *view = [self pointerTargetView];
-    NCLRSystemPointerHidden = self.mouse != nil;
-    [self ensureHoverForView:view.window ?: view];
+    // Some devices deliver clicks before either absolute hover or relative
+    // motion. Keep the system pointer until our own dot has a real position.
+    NCLRSystemPointerHidden = self.mouse != nil && self.pointerTracked;
+    BOOL pointerAPI = UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPad;
+    if (!self.mouse || !pointerAPI) {
+        if (!self.mouse) [self.pointerDot removeFromSuperview];
+        if (self.pointerHover) {
+            [self.pointerHover.view removeGestureRecognizer:self.pointerHover];
+            self.pointerHover = nil;
+        }
+        if (self.pointerHiding) {
+            [self.pointerHidingView removeInteraction:self.pointerHiding];
+            self.pointerHiding = nil;
+            self.pointerHidingView = nil;
+        }
+        if (!self.mouse) return;
+    }
+    if (pointerAPI) [self ensureHoverForView:view.window ?: view];
     if (!self.pointerDot) {
         self.pointerDot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 6, 6)];
         self.pointerDot.userInteractionEnabled = NO;
@@ -1258,10 +1346,18 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     if (self.pointerDot.superview != window) {
         [self.pointerDot removeFromSuperview];
         [window addSubview:self.pointerDot];
-        self.pointerDot.center = CGPointMake(CGRectGetMidX(window.bounds), CGRectGetMidY(window.bounds));
+        if (self.hasAbsolutePixel && view) {
+            CGFloat scale = view.contentScaleFactor > 0 ? view.contentScaleFactor : 1;
+            self.pointerDot.center = [view convertPoint:CGPointMake(self.lastAbsolutePixel.x / scale,
+                                                                    self.lastAbsolutePixel.y / scale)
+                                            toView:window];
+        } else {
+            self.pointerDot.center = CGPointMake(CGRectGetMidX(window.bounds), CGRectGetMidY(window.bounds));
+        }
     }
-    self.pointerDot.hidden = !NCLRSystemPointerHidden || self.lockDesired;
+    self.pointerDot.hidden = !NCLRSystemPointerHidden || self.lockDesired || pointerAPI;
     [window bringSubviewToFront:self.pointerDot];
+    if (!pointerAPI) return;
     if (self.pointerHiding && self.pointerHidingView == (view.window ?: view)) {
         if (NCLRSystemPointerHidden != self.pointerHidden) {
             self.pointerHidden = NCLRSystemPointerHidden;
@@ -1412,6 +1508,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
         });
     };
     self.cursorReady = NO;
+    self.pointerTracked = NO;
     self.hasAbsolutePixel = NO;
     self.lastAbsolutePixel = CGPointMake(-1.0, -1.0);
     [self reconcileButtons];
@@ -1440,6 +1537,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     self.rightLockout = NO;
     self.middleLockout = NO;
     self.cursorReady = NO;
+    self.pointerTracked = NO;
     self.hasAbsolutePixel = NO;
     self.lastAbsolutePixel = CGPointMake(-1.0, -1.0);
 }
@@ -1447,10 +1545,13 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 - (void)applyMotionDX:(float)deltaX dy:(float)deltaY {
     // Hover reports can be missed when the view appeared after start(); attach
     // on the first mouse report as well.
-    [self ensureHoverForView:[self pointerTargetView]];
+    if (UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPad) {
+        [self ensureHoverForView:[self pointerTargetView]];
+    }
     UIWindow *window = [self keyWindowForPointer];
     if (!NCLRHardwareGameActive ||
         UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    if (deltaX != 0.0f || deltaY != 0.0f) self.pointerTracked = YES;
     UIScreen *screen = window.screen ?: UIScreen.mainScreen;
     CGSize size = window ? window.bounds.size : screen.bounds.size;
     if (size.width < 1.0 || size.height < 1.0) return;
@@ -1482,10 +1583,11 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     // clicks that land on a menu later, because GCMouse has no position of its
     // own and an unknown pointer must not pin the game cursor to (0, 0).
     if (self.lockDesired) {
-        if (!self.lockHeld) {
+        if (!self.lockHeld && UI_USER_INTERFACE_IDIOM() != UIUserInterfaceIdiomPhone) {
             // The system is not locked: UIKit reports the pointer absolutely
-            // and notePointerAtPixel turns that into look. GCMouse has no
-            // relative motion here; forwarding any would double the turn.
+            // on iPad, and notePointerAtPixel turns that into look. iPhone
+            // has no UIHoverGestureRecognizer reports, so its GCMouse deltas
+            // must continue to drive the camera even without pointer lock.
             return;
         }
         CGPoint position = self.hasAbsolutePixel
@@ -1498,7 +1600,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     // reports already carry the movement to the camera. Only when UIKit has
     // stopped reporting does GCMouse's own delta drive the cursor.
     NSTimeInterval now = CFAbsoluteTimeGetCurrent();
-    BOOL fresh = self.hasAbsolutePixel && now - self.lastAbsoluteTime < 0.3;
+    BOOL fresh = self.hasAbsolutePixel && now - self.lastAbsoluteMoveTime < 0.3;
     if (fresh) {
         return;
     }
@@ -1512,9 +1614,12 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     if (!self.mouse || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     CGPoint previous = self.lastAbsolutePixel;
     BOOL hadPrevious = self.hasAbsolutePixel;
+    if (hadPrevious && CGPointEqualToPoint(previous, pixel)) return;
     self.lastAbsolutePixel = pixel;
     self.hasAbsolutePixel = YES;
+    self.pointerTracked = YES;
     self.lastAbsoluteTime = CFAbsoluteTimeGetCurrent();
+    self.lastAbsoluteMoveTime = self.lastAbsoluteTime;
     NCLRPointerPixel = pixel;
     UIView *surface = [self pointerTargetView];
     CGFloat scale = surface.contentScaleFactor > 0 ? surface.contentScaleFactor : 1;
