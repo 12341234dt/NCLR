@@ -49,7 +49,8 @@ Horizon: shell touch start id=... at 812,1660 (#0)
 
 | 现象 | 结论 |
 | --- | --- |
-| 没有 `touch bridge: installed` | 没找到游戏窗口：看 `hw:` 行和窗口是否可见，把日志发回 |
+| 没有 `touch bridge: installed`，但有 `touch bridge: no visible window yet` | 游戏窗口还没可见/没被 UIKit 列为 key：把日志发回 |
+| 没有 `touch bridge: installed` 也没有上面那行 | 桥被开关关掉了，或 `running` 还是 false |
 | 有 `installed`，没有 `forward` | 识别器没收到手指：窗口/手势被别的视图挡住 |
 | 有 `forward`，engine.log 没有 `shell touch start` | C ABI/事件循环问题，看 engine.log 的 `dropped` 行 |
 | engine.log 有 `dropped (no key window)` | key window 没抢到：把 `nclr-startup.log` 里 `key=` 发回 |
