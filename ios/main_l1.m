@@ -1553,10 +1553,11 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     // clicks that land on a menu later, because GCMouse has no position of its
     // own and an unknown pointer must not pin the game cursor to (0, 0).
     if (self.lockDesired) {
-        if (!self.lockHeld) {
+        if (!self.lockHeld && UI_USER_INTERFACE_IDIOM() != UIUserInterfaceIdiomPhone) {
             // The system is not locked: UIKit reports the pointer absolutely
-            // and notePointerAtPixel turns that into look. GCMouse has no
-            // relative motion here; forwarding any would double the turn.
+            // on iPad, and notePointerAtPixel turns that into look. iPhone
+            // has no UIHoverGestureRecognizer reports, so its GCMouse deltas
+            // must continue to drive the camera even without pointer lock.
             return;
         }
         CGPoint position = self.hasAbsolutePixel
