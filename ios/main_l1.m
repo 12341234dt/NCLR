@@ -1707,6 +1707,11 @@ static BOOL NCLRNeedsTouchBridge(void) {
 /// an offset between the system pointer and the game's cursor.
 static BOOL NCLRIsGameView(UIView *view) {
     if (!view) return NO;
+    // The window class also contains "Winit" (WinitUIWindow). Matching it made
+    // NCLRFindGameView return the window itself, so the touch bridge was
+    // installed on the window; a window-level gesture can miss the finger on
+    // iOS 17/18, which is the "the game renders but nothing responds" report.
+    if ([view isKindOfClass:UIWindow.class]) return NO;
     return [NSStringFromClass(view.class) containsString:@"Winit"];
 }
 
