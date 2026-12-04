@@ -497,9 +497,19 @@ static void NCLRConfigureAudioSessionForVoice(void) {
         return;
     }
     [audio setMode:AVAudioSessionModeVoiceChat error:NULL];
+    // Voice is 48 kHz mono; asking for it keeps the microphone from handing us 44.1 kHz,
+    // which would play back at the wrong pitch.
+    [audio setPreferredSampleRate:48000.0 error:NULL];
+    [audio setPreferredIOBufferDuration:0.02 error:NULL];
     error = nil;
     if (![audio setActive:YES error:&error]) {
         NCLRLog(@"audio: voice activation refused: %@", error.localizedDescription);
+    }
+    // DefaultToSpeaker is only a preference in the voice-chat mode; override it so the
+    // voice comes out of the loudspeaker instead of the earpiece.
+    error = nil;
+    if (![audio overrideOutputAudioPort:AVAudioSessionPortOverrideSpeaker error:&error]) {
+        NCLRLog(@"audio: speaker override refused: %@", error.localizedDescription);
     }
 }
 
