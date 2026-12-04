@@ -979,6 +979,7 @@ static int NCLRGamepadStyle = 0;
 static UIView *NCLRFindGameView(UIView *root);
 static UIWindow *NCLRGameWindow(void);
 static void NCLREnsureGameViewInteractive(void);
+static void NCLREnsureWindowInteractive(UIWindow *window);
 
 static void NCLRRestoreVisibleKeyWindow(void) {
     UIWindow *candidate = nil;
@@ -1335,6 +1336,7 @@ static UIView *NCLRTouchSurface(UIWindow *window, UIView *gameView) {
 - (void)installGamepadHandlersForPad:(GCController *)pad;
 - (void)clearGamepadHandlers;
 - (void)ensureTouchBridge;
+- (void)ensureTouchBridgeOnWindow:(UIWindow *)window;
 - (void)removeTouchBridge;
 - (void)bindTap:(GCControllerButtonInput *)button bit:(uint32_t)bit;
 - (void)noteMouseActivity;
@@ -1687,11 +1689,14 @@ static UIView *NCLRTouchSurface(UIWindow *window, UIView *gameView) {
 /// and the key-window notification, so a window created late or recreated after
 /// Quit Game gets it without a relaunch. The Winit view is optional: the bridge
 /// only needs the window, and must work when that view cannot be found.
-- (void)ensureTouchBridge {
+/// Installs the bridge on one window. Called both from the key-window
+/// notification (with the window UIKit just named) and from the watchdog (with
+/// whatever the scene list reports), so the first path does not depend on the
+/// scene list having caught up with a window that was created a moment ago.
+- (void)ensureTouchBridgeOnWindow:(UIWindow *)window {
     if (!NCLRNeedsTouchBridge()) return;
-    UIWindow *window = NCLRGameWindow();
-    UIView *game = NCLRFindGameView(window);
     if (!window || window.hidden || window.alpha < 0.01) return;
+    UIView *game = NCLRFindGameView(window);
     if (!game && !self.running) return;
     window.userInteractionEnabled = YES;
     if (self.touchForwarder && self.touchForwarderWindow == window &&
@@ -1720,6 +1725,10 @@ static UIView *NCLRTouchSurface(UIWindow *window, UIView *gameView) {
                 game ? NSStringFromClass(game.class) : @"(none)",
                 window.isKeyWindow);
     }
+}
+
+- (void)ensureTouchBridge {
+    [self ensureTouchBridgeOnWindow:NCLRGameWindow()];
 }
 
 - (void)refreshDevices {
@@ -1854,8 +1863,7 @@ static UIWindow *NCLRGameWindow(void) {
 /// still draws but can miss the first finger. Make the game window key and
 /// keep the winit view interactive; the touch layer itself lives in the
 /// engine, this only removes the shell-side reasons a tap would not arrive.
-static void NCLREnsureGameViewInteractive(void) {
-    UIWindow *window = NCLRGameWindow();
+static void NCLREnsureWindowInteractive(UIWindow *window) {
     if (!window) return;
     UIView *game = NCLRFindGameView(window);
     if (!game) return;
@@ -1884,6 +1892,10 @@ static void NCLREnsureGameViewInteractive(void) {
                 NSStringFromClass(game.class), game.userInteractionEnabled,
                 game.multipleTouchEnabled, window.isKeyWindow);
     }
+}
+
+static void NCLREnsureGameViewInteractive(void) {
+    NCLREnsureWindowInteractive(NCLRGameWindow());
 }
 
 /// Quit Game ends the engine, not the app: drop the game windows so the
@@ -1941,10 +1953,17 @@ static void NCLRHideGameWindows(void) {
 }
 
 - (void)windowBecameKey:(NSNotification *)note {
-    (void)note;
-    // The game window is up: this is the earliest safe point to put the
-    // virtual-mouse pad on its winit view and the touch bridge on the window.
-    [self ensureTouchBridge];
+    // UIKit names the window that just became key. Using it directly is more
+    // reliable than searching the scene list, which can lag behind the first
+    // key window on the versions that need the bridge.
+    UIWindow *window = [note.object isKindOfClass:UIWindow.class]
+        ? (UIWindow *)note.object : nil;
+    if (self.running) {
+        NCLREnsureWindowInteractive(window);
+        [self ensureTouchBridgeOnWindow:window ?: NCLRGameWindow()];
+    } else {
+        [self ensureTouchBridge];
+    }
     [NCLRVirtualMouse.shared attach];
     if (self.lockDesired) {
         [self requestPointerLock];
