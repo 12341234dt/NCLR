@@ -2253,8 +2253,10 @@ static void NCLRHideGameWindows(void) {
     // View): UIKit's absolute reports are the pointer itself. GCMouse deltas
     // are a second, independent integration; when both ran the game's dot and
     // the system pointer disagreed and the two cursors jumped between
-    // positions. With a real mouse the hover report is the only source.
-    if (self.realMouse && !self.lockHeld) {
+    // positions. With a real mouse the hover report is the only source. That
+    // holds only on iPad: an iPhone has no pointer lock and no hover reports,
+    // so returning here dropped every GCMouse delta and the camera never moved.
+    if (self.realMouse && !self.lockHeld && NCLRIsPadIdiom()) {
         return;
     }
     NSTimeInterval now = CFAbsoluteTimeGetCurrent();
