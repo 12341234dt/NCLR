@@ -864,7 +864,12 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
                          styleForRegion:(UIPointerRegion *)region {
     (void)interaction;
     (void)region;
-    return NCLRSystemPointerHidden ? [UIPointerStyle hiddenPointerStyle] : nil;
+    if (!NCLRSystemPointerHidden) return nil;
+    // Let iPadOS move the small pointer itself. Hiding its pointer and drawing
+    // a separate UIView left a frozen dot whenever hover reports paused.
+    UIPointerShape *dot = [UIPointerShape shapeWithRoundedRect:CGRectMake(-3, -3, 6, 6)
+                                                  cornerRadius:3];
+    return [UIPointerStyle styleWithShape:dot constrainedAxes:UIAxisNeither];
 }
 
 /// `UIPointerInteraction` only asks for a region when UIKit needs one, so motion
@@ -1350,7 +1355,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
             self.pointerDot.center = CGPointMake(CGRectGetMidX(window.bounds), CGRectGetMidY(window.bounds));
         }
     }
-    self.pointerDot.hidden = !NCLRSystemPointerHidden || self.lockDesired;
+    self.pointerDot.hidden = !NCLRSystemPointerHidden || self.lockDesired || pointerAPI;
     [window bringSubviewToFront:self.pointerDot];
     if (!pointerAPI) return;
     if (self.pointerHiding && self.pointerHidingView == (view.window ?: view)) {
