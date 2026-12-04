@@ -1178,7 +1178,9 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     }
     // The window may have been missing when start() first attached the pointer
     // gesture; make sure it is on the view before the state is read.
-    [self ensureHoverForView:[self pointerTargetView]];
+    if (self.mouse && UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPad) {
+        [self ensureHoverForView:[self pointerTargetView]];
+    }
     [self updateLockState];
 }
 
@@ -1305,7 +1307,21 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 - (void)syncSystemPointerHidden {
     UIView *view = [self pointerTargetView];
     NCLRSystemPointerHidden = self.mouse != nil;
-    [self ensureHoverForView:view.window ?: view];
+    BOOL pointerAPI = UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPad;
+    if (!self.mouse || !pointerAPI) {
+        if (!self.mouse) [self.pointerDot removeFromSuperview];
+        if (self.pointerHover) {
+            [self.pointerHover.view removeGestureRecognizer:self.pointerHover];
+            self.pointerHover = nil;
+        }
+        if (self.pointerHiding) {
+            [self.pointerHidingView removeInteraction:self.pointerHiding];
+            self.pointerHiding = nil;
+            self.pointerHidingView = nil;
+        }
+        if (!self.mouse) return;
+    }
+    if (pointerAPI) [self ensureHoverForView:view.window ?: view];
     if (!self.pointerDot) {
         self.pointerDot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 6, 6)];
         self.pointerDot.userInteractionEnabled = NO;
@@ -1333,6 +1349,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     }
     self.pointerDot.hidden = !NCLRSystemPointerHidden || self.lockDesired;
     [window bringSubviewToFront:self.pointerDot];
+    if (!pointerAPI) return;
     if (self.pointerHiding && self.pointerHidingView == (view.window ?: view)) {
         if (NCLRSystemPointerHidden != self.pointerHidden) {
             self.pointerHidden = NCLRSystemPointerHidden;
@@ -1518,7 +1535,9 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 - (void)applyMotionDX:(float)deltaX dy:(float)deltaY {
     // Hover reports can be missed when the view appeared after start(); attach
     // on the first mouse report as well.
-    [self ensureHoverForView:[self pointerTargetView]];
+    if (UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPad) {
+        [self ensureHoverForView:[self pointerTargetView]];
+    }
     UIWindow *window = [self keyWindowForPointer];
     if (!NCLRHardwareGameActive ||
         UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
