@@ -3241,7 +3241,7 @@ diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/li
                  for (module, i) in mods.into_iter().zip(indices) {
                      let manifest = packages[i].manifest.clone();
                      let id = Box::leak(manifest.id.clone().into_boxed_str());
-@@ -838,14 +837,89 @@
+@@ -838,12 +837,87 @@
                      loaded.manifests.push(manifest);
                  }
              }

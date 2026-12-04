@@ -485,7 +485,7 @@ impl WinitView {
             if !matches!(touch_type, UITouchType::Direct | UITouchType::Pencil) {
                 continue;
             }
-            let logical_location = touch.locationInView(None);
+            let logical_location = touch.locationInView(Some(self));
             let force = if os_supports_force {
                 let trait_collection = self.traitCollection();
                 let touch_capability = trait_collection.forceTouchCapability();
