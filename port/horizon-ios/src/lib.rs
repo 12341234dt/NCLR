@@ -30,7 +30,20 @@ pub extern "C" fn horizon_ios_add_motion(x: f64, y: f64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_set_hardware_input(attached: i32, mouse: i32) {
     #[cfg(target_os = "ios")]
-    horizon_client::entry::set_ios_hardware_input(attached != 0, mouse != 0);
+    {
+        use std::sync::atomic::{AtomicI32, Ordering};
+        // Called from the device watchdog, so log only real transitions.
+        static LAST: AtomicI32 = AtomicI32::new(-1);
+        let now = (attached != 0) as i32 | (((mouse != 0) as i32) << 1);
+        if LAST.swap(now, Ordering::Relaxed) != now {
+            eprintln!(
+                "Horizon: ios hardware input attached={} mouse={}",
+                now & 1,
+                (now >> 1) & 1
+            );
+        }
+        horizon_client::entry::set_ios_hardware_input(attached != 0, mouse != 0);
+    }
     #[cfg(not(target_os = "ios"))]
     let _ = (attached, mouse);
 }
@@ -206,7 +219,21 @@ pub extern "C" fn horizon_ios_set_virtual_mouse(active: i32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_touch(id: u64, phase: i32, x: f64, y: f64) {
     #[cfg(target_os = "ios")]
-    winit::platform::ios::send_touch(id, phase.clamp(0, 3) as u8, x, y);
+    {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        // The shell's bridge already logs that it forwarded; this line proves
+        // the event crossed the C ABI into winit's queue. stderr is redirected
+        // to Documents/engine.log while the engine runs.
+        static STARTS: AtomicU32 = AtomicU32::new(0);
+        let phase = phase.clamp(0, 3) as u8;
+        if phase == 0 {
+            let count = STARTS.fetch_add(1, Ordering::Relaxed);
+            if count < 10 {
+                eprintln!("Horizon: shell touch start id={id} at {x:.0},{y:.0} (#{count})");
+            }
+        }
+        winit::platform::ios::send_touch(id, phase, x, y);
+    }
     #[cfg(not(target_os = "ios"))]
     let _ = (id, phase, x, y);
 }

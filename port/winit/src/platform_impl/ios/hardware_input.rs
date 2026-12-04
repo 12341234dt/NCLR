@@ -229,9 +229,11 @@ pub(crate) fn send_mouse_motion(dx: f64, dy: f64, x: f64, y: f64) {
 /// touches to the winit view itself.
 pub(crate) fn send_touch(id: u64, phase: u8, x: f64, y: f64) {
     let Some(mtm) = MainThreadMarker::new() else {
+        eprintln!("Horizon: shell touch dropped (off the main thread)");
         return;
     };
     let Some(window_id) = app_state::key_window_id() else {
+        eprintln!("Horizon: shell touch dropped (no key window)");
         return;
     };
     let phase = match phase {

@@ -1832,6 +1832,15 @@ static UIWindow *NCLRGameWindow(void) {
             if (!candidate.isKeyWindow && !fallback) fallback = candidate;
         }
     }
+    // A window can be visible while the scene list has not caught up yet, and
+    // the older window list still names it on the versions that need the
+    // bridge. Prefer a real Winit window over whatever was key first.
+    if (!fallback || !NCLRIsGameView(fallback.rootViewController.view)) {
+        for (UIWindow *candidate in UIApplication.sharedApplication.windows) {
+            if (candidate.hidden || candidate.alpha < 0.01) continue;
+            if (NCLRIsGameView(candidate.rootViewController.view)) return candidate;
+        }
+    }
     if (!fallback) {
         // iPhone may host winit's view below another controller: the key
         // window is still where the game draws.
