@@ -11,7 +11,7 @@ index 7b7a557..ea1e8dd 100644
  horizon-engine-slots = { path = "../horizon-engine-slots" }
  horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 55bd735..8bb692e 100644
+index 55bd735..17eff0d 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -111,6 +111,7 @@ pub mod points {
@@ -22,7 +22,7 @@ index 55bd735..8bb692e 100644
  use event_loop::EventLoopCtl;
  use hand::interact_location;
  pub(crate) use hit::Hit;
-@@ -1759,6 +1760,34 @@ struct Game<'a> {
+@@ -1759,6 +1760,36 @@ struct Game<'a> {
      attachment_indexes: attachment_index::Indexes,
      /// Connected to a server: the world comes from the network (game/network/remote/mod.rs).
      remote: Option<remote::Remote>,
@@ -50,14 +50,16 @@ index 55bd735..8bb692e 100644
 +    voice_sounds_received: u32,
 +    /// Did the last push_voice reach the mixer (false = no audio output).
 +    voice_push_ok: bool,
-+    /// Highest sound sequence played, to drop duplicates and late packets.
-+    voice_last_sequence: Option<i64>,
++    /// Highest sound sequence played per speaker, to drop duplicates and late packets.
++    voice_last_sequence: std::collections::HashMap<u128, i64>,
++    /// One Opus decoder per speaker: streams must not share predictor state.
++    voice_decoders: std::collections::HashMap<u128, horizon_voice::codec::Decoder>,
 +    /// Loudest microphone sample seen (0 = capture is silent).
 +    voice_mic_peak: f32,
      /// The current connection came from Realms (retained for reconnect).
      realm_session: bool,
      /// Replay playback (game/replay.rs), and Horizon Studio's editor on it (game/studio.rs).
-@@ -4483,6 +4512,7 @@ impl Game<'_> {
+@@ -4483,6 +4514,7 @@ impl Game<'_> {
      }
      fn tick(&mut self) -> Result<()> {
          self.expire_client_cracks();
@@ -65,7 +67,7 @@ index 55bd735..8bb692e 100644
          if self.agent.hold_server {
              return Ok(());
          }
-@@ -11065,6 +11095,21 @@ impl<'a> Game<'a> {
+@@ -11065,6 +11097,22 @@ impl<'a> Game<'a> {
              entity_initialization: Default::default(),
              attachment_indexes: Default::default(),
              remote: None,
@@ -82,7 +84,8 @@ index 55bd735..8bb692e 100644
 +            voice_frames_sent: 0,
 +            voice_sounds_received: 0,
 +            voice_push_ok: false,
-+            voice_last_sequence: None,
++            voice_last_sequence: Default::default(),
++            voice_decoders: Default::default(),
 +            voice_mic_peak: 0.0,
              realm_session: false,
              replay: Default::default(),
@@ -111,10 +114,10 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..3645945
+index 0000000..b498d17
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
-@@ -0,0 +1,351 @@
+@@ -0,0 +1,352 @@
 +//! Simple Voice Chat client (game/voice): control-plane handshake, the UDP audio
 +//! link, playback through the engine's own mixer, microphone capture, and the
 +//! touch panel's group commands.
@@ -131,7 +134,7 @@ index 0000000..3645945
 +const MOD_ID: &str = "nclrvoice";
 +
 +/// 状态文件里的构建标识，用于确认手机上跑的是哪一版。
-+const BUILD: &str = "svc6";
++const BUILD: &str = "svc7";
 +
 +impl super::Game<'_> {
 +    /// Once per tick: handshake, link, both audio directions, panel commands.
@@ -340,39 +343,40 @@ index 0000000..3645945
 +
 +    fn play_voice(&mut self, sound: horizon_voice::packet::Sound) {
 +        self.voice_sounds_received = self.voice_sounds_received.wrapping_add(1);
-+        eprintln!(
-+            "[voice] sound from {:032x} group={} distance={:?} bytes={}",
-+            sound.sender,
-+            sound.is_group(),
-+            sound.distance,
-+            sound.data.len()
-+        );
-+        let Some(decoder) = self.voice_decoder.as_mut() else { return };
-+        let Ok(pcm) = decoder.decode(&sound.data) else { return };
-+        // Drop duplicates and late packets: replaying them is what makes the buzz.
-+        if let Some(last) = self.voice_last_sequence {
++
++        // Every speaker is a separate Opus stream: one decoder shared between them feeds
++        // unrelated packets into the same predictor state, which is heard as a buzz.
++        if let Some(last) = self.voice_last_sequence.get(&sound.sender).copied() {
 +            if sound.sequence <= last {
 +                return;
 +            }
 +        }
-+        self.voice_last_sequence = Some(sound.sequence);
++        let sample_rate = horizon_voice::codec::RATE as u32;
++        if !self.voice_decoders.contains_key(&sound.sender) {
++            let Ok(decoder) = horizon_voice::codec::Decoder::new() else { return };
++            self.voice_decoders.insert(sound.sender, decoder);
++        }
++        let Some(decoder) = self.voice_decoders.get_mut(&sound.sender) else { return };
++        let Ok(pcm) = decoder.decode(&sound.data) else { return };
++        let pcm = pcm.to_vec();
++        self.voice_last_sequence.insert(sound.sender, sound.sequence);
 +
 +        // SVC's Opus output sits well below full scale on a phone speaker; lift it and
-+        // soft-clip instead of letting the mixer's limiter flatten it.
-+        const GAIN: f32 = 3.0;
++        // soft-clip instead of letting the mixer's limiter flatten the whole frame.
++        const GAIN: f32 = 4.0;
 +        let samples: Vec<f32> = pcm
 +            .iter()
 +            .map(|sample| (sample * GAIN).clamp(-1.0, 1.0))
 +            .collect();
-+        // SVC 的 PlayerSoundPacket.distance 是「最大语音距离」常量（48），不是说话者
-+        // 到听者的实际距离；实际距离需要把 sender UUID 映射到实体位置。这里先全音量
-+        // 播放（否则 proximity_gain(48, 48) 会把所有声音静音）。距离衰减/方向留待
-+        // UUID→位置映射补齐后交给引擎的 push_voice(at: Some(...))。
++
++        // Group audio is not attenuated; a nearby speaker's audio is placed `distance`
++        // away. SVC's `distance` field is the maximum range, not the actual distance, so
++        // both play centred at full volume until the sender's entity is resolvable.
 +        self.voice_push_ok = self.audio.push_voice(
 +            MOD_ID,
 +            sound.sender,
 +            &samples,
-+            horizon_voice::codec::RATE as u32,
++            sample_rate,
 +            None,
 +        );
 +    }
