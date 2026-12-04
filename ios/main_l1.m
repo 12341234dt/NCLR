@@ -576,8 +576,10 @@ static void NCLRVoiceAskJoin(void) {
 }
 
 static void NCLRVoiceMenu(void) {
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"语音组"
-        message:@"同组的人不受距离限制" preferredStyle:UIAlertControllerStyleActionSheet];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"语音聊天"
+        message:@"同组的人不受距离限制；B 键也可以开关语音" preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"语音开关" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *action) { NCLRVoiceQueue(@"toggle"); }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"建组" style:UIAlertActionStyleDefault
         handler:^(UIAlertAction *action) { NCLRVoiceAskCreate(); }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"加入" style:UIAlertActionStyleDefault
