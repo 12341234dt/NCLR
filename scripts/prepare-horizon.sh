@@ -97,6 +97,7 @@ touch_patches=(
     touchpad-attack-indicator
     touchpad-sneak
     wasm-memory
+    wasm-reservation
     ios-frame-generation
     ios-title-touch
     ios-input-audit
