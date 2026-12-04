@@ -11,7 +11,7 @@ index 7b7a557..ea1e8dd 100644
  horizon-engine-slots = { path = "../horizon-engine-slots" }
  horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 55bd735..991f259 100644
+index 55bd735..aec4695 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -111,6 +111,7 @@ pub mod points {
@@ -22,7 +22,7 @@ index 55bd735..991f259 100644
  use event_loop::EventLoopCtl;
  use hand::interact_location;
  pub(crate) use hit::Hit;
-@@ -1759,6 +1760,28 @@ struct Game<'a> {
+@@ -1759,6 +1760,30 @@ struct Game<'a> {
      attachment_indexes: attachment_index::Indexes,
      /// Connected to a server: the world comes from the network (game/network/remote/mod.rs).
      remote: Option<remote::Remote>,
@@ -48,10 +48,12 @@ index 55bd735..991f259 100644
 +    voice_frames_sent: u32,
 +    /// Audio packets we have received and decoded.
 +    voice_sounds_received: u32,
++    /// Did the last push_voice reach the mixer (false = no audio output).
++    voice_push_ok: bool,
      /// The current connection came from Realms (retained for reconnect).
      realm_session: bool,
      /// Replay playback (game/replay.rs), and Horizon Studio's editor on it (game/studio.rs).
-@@ -4483,6 +4506,7 @@ impl Game<'_> {
+@@ -4483,6 +4508,7 @@ impl Game<'_> {
      }
      fn tick(&mut self) -> Result<()> {
          self.expire_client_cracks();
@@ -59,7 +61,7 @@ index 55bd735..991f259 100644
          if self.agent.hold_server {
              return Ok(());
          }
-@@ -11065,6 +11089,18 @@ impl<'a> Game<'a> {
+@@ -11065,6 +11091,19 @@ impl<'a> Game<'a> {
              entity_initialization: Default::default(),
              attachment_indexes: Default::default(),
              remote: None,
@@ -75,6 +77,7 @@ index 55bd735..991f259 100644
 +            voice_status_tick: 0,
 +            voice_frames_sent: 0,
 +            voice_sounds_received: 0,
++            voice_push_ok: false,
              realm_session: false,
              replay: Default::default(),
              studio: Default::default(),
@@ -102,10 +105,10 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..3da5e91
+index 0000000..282e929
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
-@@ -0,0 +1,310 @@
+@@ -0,0 +1,315 @@
 +//! Simple Voice Chat client (game/voice): control-plane handshake, the UDP audio
 +//! link, playback through the engine's own mixer, microphone capture, and the
 +//! touch panel's group commands.
@@ -120,6 +123,9 @@ index 0000000..3da5e91
 +
 +/// Mixer id this client's audio is filed under.
 +const MOD_ID: &str = "nclrvoice";
++
++/// 状态文件里的构建标识，用于确认手机上跑的是哪一版。
++const BUILD: &str = "svc5";
 +
 +impl super::Game<'_> {
 +    /// Once per tick: handshake, link, both audio directions, panel commands.
@@ -321,7 +327,7 @@ index 0000000..3da5e91
 +        // 到听者的实际距离；实际距离需要把 sender UUID 映射到实体位置。这里先全音量
 +        // 播放（否则 proximity_gain(48, 48) 会把所有声音静音）。距离衰减/方向留待
 +        // UUID→位置映射补齐后交给引擎的 push_voice(at: Some(...))。
-+        self.audio.push_voice(
++        self.voice_push_ok = self.audio.push_voice(
 +            MOD_ID,
 +            sound.sender,
 +            &samples,
@@ -399,7 +405,8 @@ index 0000000..3da5e91
 +        let _ = std::fs::create_dir_all(&directory);
 +        let secret = self.voice.secret();
 +        let text = format!(
-+            "link={}\nauthenticated={}\nmic={}\ngroup={}\nudp_port={}\nrange={}\ngroups={}\nframes_sent={}\nsounds={}\n",
++            "build={}\nlink={}\nauthenticated={}\nmic={}\ngroup={}\nudp_port={}\nrange={}\ngroups={}\nframes_sent={}\nsounds={}\npush_ok={}\n",
++            BUILD,
 +            if self.voice_link.is_some() { "up" } else { "down" },
 +            self.voice_authenticated,
 +            self.voice_mic_live,
@@ -412,6 +419,7 @@ index 0000000..3da5e91
 +            self.voice.groups().len(),
 +            self.voice_frames_sent,
 +            self.voice_sounds_received,
++            self.voice_push_ok,
 +        );
 +        let _ = std::fs::write(directory.join("nclrvoice-status.txt"), text);
 +    }
