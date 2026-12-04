@@ -893,6 +893,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *keysDown;
 @property (nonatomic, assign) BOOL capsLock;
 @property (nonatomic, assign) BOOL cursorReady;
+@property (nonatomic, assign) BOOL pointerTracked;
 @property (nonatomic, assign) CGPoint cursor;
 @property (nonatomic, assign) CGSize cursorBounds;
 @property (nonatomic, assign) BOOL running;
@@ -1306,7 +1307,9 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
 
 - (void)syncSystemPointerHidden {
     UIView *view = [self pointerTargetView];
-    NCLRSystemPointerHidden = self.mouse != nil;
+    // Some devices deliver clicks before either absolute hover or relative
+    // motion. Keep the system pointer until our own dot has a real position.
+    NCLRSystemPointerHidden = self.mouse != nil && self.pointerTracked;
     BOOL pointerAPI = UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPad;
     if (!self.mouse || !pointerAPI) {
         if (!self.mouse) [self.pointerDot removeFromSuperview];
@@ -1500,6 +1503,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
         });
     };
     self.cursorReady = NO;
+    self.pointerTracked = NO;
     self.hasAbsolutePixel = NO;
     self.lastAbsolutePixel = CGPointMake(-1.0, -1.0);
     [self reconcileButtons];
@@ -1528,6 +1532,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     self.rightLockout = NO;
     self.middleLockout = NO;
     self.cursorReady = NO;
+    self.pointerTracked = NO;
     self.hasAbsolutePixel = NO;
     self.lastAbsolutePixel = CGPointMake(-1.0, -1.0);
 }
@@ -1541,6 +1546,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     UIWindow *window = [self keyWindowForPointer];
     if (!NCLRHardwareGameActive ||
         UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    if (deltaX != 0.0f || deltaY != 0.0f) self.pointerTracked = YES;
     UIScreen *screen = window.screen ?: UIScreen.mainScreen;
     CGSize size = window ? window.bounds.size : screen.bounds.size;
     if (size.width < 1.0 || size.height < 1.0) return;
@@ -1606,6 +1612,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     if (hadPrevious && CGPointEqualToPoint(previous, pixel)) return;
     self.lastAbsolutePixel = pixel;
     self.hasAbsolutePixel = YES;
+    self.pointerTracked = YES;
     self.lastAbsoluteTime = CFAbsoluteTimeGetCurrent();
     self.lastAbsoluteMoveTime = self.lastAbsoluteTime;
     NCLRPointerPixel = pixel;
