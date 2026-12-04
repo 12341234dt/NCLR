@@ -101,6 +101,7 @@ touch_patches=(
     ios-title-touch
     ios-input-audit
     ios-controller
+    ios-gamepad-touch-visibility
 )
 removed_touch_patches=()
 restore_touch_overlay() {

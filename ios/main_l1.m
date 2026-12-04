@@ -35,6 +35,7 @@ extern void horizon_ios_hardware_mouse_scroll(double dx, double dy);
 extern void horizon_ios_gamepad_state(uint32_t buttons, float left_x, float left_y,
                                       float right_x, float right_y, float left_trigger,
                                       float right_trigger);
+extern void horizon_ios_set_gamepad_attached(int attached);
 extern void horizon_ios_text_commit(const char *text);
 extern void horizon_ios_set_text_input_hooks(void (*begin)(void), void (*end)(void));
 
@@ -1024,6 +1025,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
     [self detachMouse];
     self.gamepad.extendedGamepad.valueChangedHandler = nil;
     self.gamepad = nil;
+    horizon_ios_set_gamepad_attached(0);
     horizon_ios_gamepad_state(0, 0, 0, 0, 0, 0, 0);
     if (self.pointerHiding) {
         [self.pointerHidingView removeInteraction:self.pointerHiding];
@@ -1107,6 +1109,7 @@ static void NCLRNotePointerAtPixel(CGPoint pixel);
         }
         [self sampleGamepad];
     }
+    horizon_ios_set_gamepad_attached(self.gamepad != nil);
     BOOL hasKeyboard = self.keyboard != nil;
     BOOL hasMouse = self.mouse != nil;
     horizon_ios_set_hardware_input((hasKeyboard || hasMouse) ? 1 : 0, hasMouse ? 1 : 0);

@@ -105,6 +105,14 @@ pub extern "C" fn horizon_ios_hardware_mouse_scroll(dx: f64, dy: f64) {
 /// Full state of the current iOS GameController extended gamepad. The bit
 /// positions follow `gamepad::Button` in Horizon.
 #[unsafe(no_mangle)]
+pub extern "C" fn horizon_ios_set_gamepad_attached(attached: i32) {
+    #[cfg(target_os = "ios")]
+    horizon_client::entry::set_ios_gamepad_attached(attached != 0);
+    #[cfg(not(target_os = "ios"))]
+    let _ = attached;
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn horizon_ios_gamepad_state(
     buttons: u32,
     left_x: f32,
