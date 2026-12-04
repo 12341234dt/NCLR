@@ -71,7 +71,7 @@ index d953278..822f82f 100644
              // A hardware mouse draws the system pointer itself: the game's own
              // dot only doubles it (and used to sit somewhere else entirely).
 -            if !self.hardware_input_attached() {
-+            if !self.keyboard_mouse_mode() {
++            if !crate::entry::ios_hardware_mouse() {
                  let (x, y) = self.cursor;
                  batch.fill(&self.gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
                  batch.fill(&self.gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));

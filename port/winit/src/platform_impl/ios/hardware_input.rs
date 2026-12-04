@@ -167,7 +167,8 @@ pub(crate) fn send_key(usage: u16, pressed: bool, repeat: bool, modifiers: u8) {
         let caps = modifiers & MOD_CAPS != 0;
         let (logical_key, text) = match logical {
             LogicalKey::Character(lower, upper) => {
-                let ch = if shift ^ caps { upper } else { lower };
+                let capital = if lower.is_ascii_alphabetic() { shift ^ caps } else { shift };
+                let ch = if capital { upper } else { lower };
                 let text = (pressed && modifiers & (MOD_CONTROL | MOD_ALT | MOD_SUPER) == 0)
                     .then(|| SmolStr::new(ch.to_string()));
                 (Key::Character(SmolStr::new(ch.to_string())), text)
