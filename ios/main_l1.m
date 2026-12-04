@@ -1629,15 +1629,19 @@ static UIView *NCLRTouchSurface(UIWindow *window, UIView *gameView) {
         GCMouse *connected = (GCMouse *)note.object;
         self.mouseSeen = YES;
         if (connected != self.mouse) {
-            [self detachMouse];
-            self.mouse = connected;
-            [self attachMouse:connected];
+            NCLRRunOnMain(^{
+                [self detachMouse];
+                self.mouse = connected;
+                [self attachMouse:connected];
+            });
         }
     }
     if ([note.name isEqualToString:GCMouseDidDisconnectNotification] &&
         note.object == self.mouse) {
-        [self detachMouse];
-        self.mouseSeen = NO;
+        NCLRRunOnMain(^{
+            [self detachMouse];
+            self.mouseSeen = NO;
+        });
     }
     if ([note.name isEqualToString:UIApplicationWillResignActiveNotification] ||
         [note.name isEqualToString:UIApplicationDidEnterBackgroundNotification]) {
