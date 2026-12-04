@@ -1151,11 +1151,18 @@ static BOOL NCLRNeedsTouchBridge(void) {
        shouldReceiveTouch:(UITouch *)touch {
     (void)gestureRecognizer;
     static NSInteger asked;
-    if (asked < 5) {
+    if (asked < 6) {
         asked++;
-        NCLRLog(@"touch bridge: shouldReceive view=%@ window=%@",
+        NCLRLog(@"touch bridge: shouldReceive view=%@ window=%@ type=%ld",
                 NSStringFromClass(touch.view.class),
-                NSStringFromClass(touch.window.class));
+                NSStringFromClass(touch.window.class),
+                (long)touch.type);
+    }
+    // Only real fingers (and Pencil) belong to the touch layer. A mouse or
+    // trackpad click arrives as an indirect-pointer touch; forwarding it made
+    // the mouse fight the touch controls: clicks became taps and look doubled.
+    if (touch.type != UITouchTypeDirect && touch.type != UITouchTypePencil) {
+        return NO;
     }
     if ([touch.view isKindOfClass:UITextView.class]) return NO;
     if ([touch.view isKindOfClass:UITextField.class]) return NO;
