@@ -17,6 +17,8 @@ pub enum Command {
     Create { name: String, password: Option<String> },
     Join { name: String, password: Option<String> },
     Leave,
+    /// Voice chat on or off (the panel's switch).
+    Toggle,
 }
 
 /// 解一行命令；空行、注释和不认识的动词都返回 `None`。
@@ -31,6 +33,7 @@ pub fn parse(text: &str) -> Option<Command> {
     };
     match verb.to_ascii_lowercase().as_str() {
         "leave" => Some(Command::Leave),
+        "toggle" | "voice" => Some(Command::Toggle),
         "create" => {
             let (name, password) = split_credentials(rest);
             if name.is_empty() {
@@ -62,6 +65,12 @@ fn split_credentials(rest: &str) -> (String, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_toggle() {
+        assert_eq!(parse("toggle"), Some(Command::Toggle));
+        assert_eq!(parse("voice"), Some(Command::Toggle));
+    }
 
     #[test]
     fn create_with_and_without_password() {

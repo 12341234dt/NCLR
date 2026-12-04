@@ -5,6 +5,7 @@
 
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
+use std::time::Duration;
 
 use crate::crypto::Secret;
 use crate::envelope;
@@ -39,9 +40,7 @@ impl Link {
     pub fn connect(remote: SocketAddr, secret: Secret, player: u128) -> io::Result<Self> {
         let socket = UdpSocket::bind("0.0.0.0:0")?;
         socket.connect(remote)?;
-        // The engine calls recv every tick, so it must never block:
-        // a 200 ms timeout at 20 ticks/s would freeze the game thread.
-        socket.set_nonblocking(true)?;
+        socket.set_read_timeout(Some(Duration::from_millis(200)))?;
         Ok(Self { socket, secret, player, sequence: 0 })
     }
 
@@ -69,11 +68,6 @@ impl Link {
         self.send_payload(&[PacketKind::ConnectionCheckAck.to_byte()])
     }
 
-    /// 主动发起连通性检查（type 9）；服务端回 Ack 后才开始转发音频。
-    pub fn connection_check(&self) -> io::Result<()> {
-        self.send_payload(&packet::connection_check())
-    }
-
     /// 发一帧上行音频；序号自增。
     pub fn send_mic(&mut self, data: &[u8], whispering: bool) -> io::Result<()> {
         if data.len() > MAX_FRAME {
@@ -87,27 +81,14 @@ impl Link {
     /// 收一个包；超时返回 `None`（正常，调用方继续 tick）。
     pub fn recv(&mut self) -> Option<Event> {
         let mut buffer = [0u8; envelope::MAX_BODY + 32];
-        let read = match self.socket.recv(&mut buffer) {
-            Ok(read) => read,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return None,
-            Err(_) => return None,
-        };
-        // The server frames clientbound datagrams without the sender UUID; fall back to
-        // the serverbound layout in case a server echoes its own writes.
-        let plaintext = match envelope::open_clientbound(&self.secret, &buffer[..read]) {
-            Some(plaintext) => plaintext,
-            None => {
-                let parsed = envelope::parse(&buffer[..read])?;
-                self.secret.decrypt(parsed.body)?
-            }
-        };
+        let read = self.socket.recv(&mut buffer).ok()?;
+        let parsed = envelope::parse(&buffer[..read])?;
+        let plaintext = self.secret.decrypt(parsed.body)?;
         let kind = PacketKind::from_byte(*plaintext.first()?);
         match kind {
             PacketKind::AuthenticateAck => Some(Event::Authenticated),
             PacketKind::KeepAlive => Some(Event::KeepAlive),
             PacketKind::ConnectionCheck => Some(Event::ConnectionCheck),
-            // The server confirms the connection with this ack; after it, audio flows.
-            PacketKind::ConnectionCheckAck => Some(Event::Authenticated),
             PacketKind::PlayerSound | PacketKind::GroupSound | PacketKind::LocationSound => {
                 packet::decode_sound(&plaintext).map(Event::Sound)
             }
@@ -124,21 +105,6 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
-
-    /// The client's socket is non-blocking, so tests poll with a deadline.
-    fn recv_within(link: &mut Link, timeout: Duration) -> Option<Event> {
-        let deadline = std::time::Instant::now() + timeout;
-        loop {
-            if let Some(event) = link.recv() {
-                return Some(event);
-            }
-            if std::time::Instant::now() >= deadline {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    }
 
     fn server() -> (UdpSocket, SocketAddr) {
         let socket = UdpSocket::bind("127.0.0.1:0").expect("bind");
@@ -163,7 +129,7 @@ mod tests {
     }
 
     fn send_from_server(socket: &UdpSocket, client: SocketAddr, secret: &Secret, payload: &[u8]) {
-        let bytes = envelope::sealed_clientbound(secret, payload);
+        let bytes = envelope::sealed_datagram(1, secret, payload);
         socket.send_to(&bytes, client).expect("send");
     }
 
@@ -182,10 +148,10 @@ mod tests {
         assert_eq!(&plaintext[17..33], &[0x42; 16]);
 
         send_from_server(&server, from, &secret, &[6]);
-        assert_eq!(recv_within(&mut link, Duration::from_secs(2)), Some(Event::Authenticated));
+        assert_eq!(link.recv(), Some(Event::Authenticated));
 
         send_from_server(&server, from, &secret, &sound_payload(PacketKind::PlayerSound, Some(7.5)));
-        match recv_within(&mut link, Duration::from_secs(2)) {
+        match link.recv() {
             Some(Event::Sound(sound)) => {
                 assert_eq!(sound.sequence, 9);
                 assert_eq!(sound.distance, Some(7.5));
@@ -205,7 +171,7 @@ mod tests {
         let (_, from) = server.recv_from(&mut buffer).expect("auth arrives");
 
         send_from_server(&server, from, &secret, &sound_payload(PacketKind::GroupSound, None));
-        match recv_within(&mut link, Duration::from_secs(2)) {
+        match link.recv() {
             Some(Event::Sound(sound)) => {
                 assert!(sound.is_group());
                 assert_eq!(sound.distance, None);
@@ -226,7 +192,7 @@ mod tests {
         assert_eq!(plaintext, vec![8]);
 
         send_from_server(&server, from, &secret, &[9]);
-        assert_eq!(recv_within(&mut link, Duration::from_secs(2)), Some(Event::ConnectionCheck));
+        assert_eq!(link.recv(), Some(Event::ConnectionCheck));
         link.connection_check_ack().expect("ack");
         let (read, _) = server.recv_from(&mut buffer).expect("ack arrives");
         let plaintext = secret.decrypt(&envelope::parse(&buffer[..read]).expect("parse").body).expect("decrypt");
@@ -269,8 +235,8 @@ mod tests {
         let (_, from) = server.recv_from(&mut buffer).expect("auth");
         // 用错的密钥加密：客户端必须安静丢掉
         let wrong = Secret::from_bytes(&[0x99; 16]).unwrap();
-        let bytes = envelope::sealed_clientbound(&wrong, &[6]);
+        let bytes = envelope::sealed_datagram(1, &wrong, &[6]);
         server.send_to(&bytes, from).expect("send");
-        assert_eq!(recv_within(&mut link, Duration::from_millis(300)), None);
+        assert_eq!(link.recv(), None);
     }
 }

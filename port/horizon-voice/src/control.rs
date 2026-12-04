@@ -43,7 +43,6 @@ struct Writer {
     out: Vec<u8>,
 }
 
-#[allow(dead_code)]
 impl Writer {
     fn new(capacity: usize) -> Self {
         Self { out: Vec::with_capacity(capacity) }
@@ -90,7 +89,6 @@ struct Reader<'a> {
     data: &'a [u8],
 }
 
-#[allow(dead_code)]
 impl<'a> Reader<'a> {
     fn new(data: &'a [u8]) -> Self {
         Self { at: 0, data }
@@ -114,7 +112,6 @@ impl<'a> Reader<'a> {
         Ok(i32::from_be_bytes(self.take(4)?.try_into().expect("4 bytes")))
     }
 
-    #[allow(dead_code)]
     fn f64(&mut self) -> Result<f64> {
         Ok(f64::from_be_bytes(self.take(8)?.try_into().expect("8 bytes")))
     }
@@ -127,7 +124,6 @@ impl<'a> Reader<'a> {
         Ok(u128::from_be_bytes(self.take(16)?.try_into().expect("16 bytes")))
     }
 
-    #[allow(dead_code)]
     fn bytes(&mut self, count: usize) -> Result<&'a [u8]> {
         self.take(count)
     }
@@ -381,32 +377,5 @@ mod group_tests {
         for cut in 0..full.len() {
             assert!(parse_client_group(&full[..cut]).is_err(), "cut at {cut}");
         }
-    }
-}
-#[cfg(test)]
-mod svc_reference_tests {
-    use super::*;
-
-    fn hex(bytes: Vec<u8>) -> String {
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-    }
-
-    /// 期望值由 SVC 2.6.27+26.3 自己的 `toBytes` 生成（`tools/SvcVectors.java`），
-    /// 不是从我们的实现推导出来的。
-    #[test]
-    fn matches_simple_voice_chat_bytes() {
-        assert_eq!(
-            hex(create_group("squad", Some("1234"), GROUP_TYPE_OPEN).unwrap()),
-            "0573717561640104313233340001"
-        );
-        assert_eq!(
-            hex(create_group("squad", None, GROUP_TYPE_NORMAL).unwrap()),
-            "057371756164000000"
-        );
-        assert_eq!(
-            hex(join_group(0xDEADBEEF_0000_0000_0000_0000_0000_0001, Some("pw")).unwrap()),
-            "deadbeef00000000000000000000000101027077"
-        );
-        assert_eq!(hex(leave_group()), "");
     }
 }

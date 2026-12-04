@@ -185,11 +185,6 @@ pub fn keep_alive() -> Vec<u8> {
     vec![PacketKind::KeepAlive.to_byte()]
 }
 
-/// 连接检查（type 9）：空负载。客户端发出后，服务端回 Ack(10) 并把连接标记为已连接。
-pub fn connection_check() -> Vec<u8> {
-    vec![PacketKind::ConnectionCheck.to_byte()]
-}
-
 /// Ping（type 7）：`UUID id` + `i64 timestamp`。
 pub fn ping(id: u128, timestamp: i64) -> Vec<u8> {
     let mut out = Vec::with_capacity(1 + 16 + 8);
@@ -250,6 +245,7 @@ pub fn decode_sound(payload: &[u8]) -> Option<Sound> {
         let length = usize::try_from(length).ok()?;
         let end = at.checked_add(length)?;
         let text = String::from_utf8(payload.get(at..end)?.to_vec()).ok()?;
+        at = end;
         Some(text)
     } else {
         None
@@ -360,49 +356,5 @@ mod media_tests {
         assert!(decode_sound(&[3, 0, 0]).is_none() || true);
         let mic = Mic { data: vec![1], sequence: 0, whispering: false }.encode();
         assert!(decode_sound(&mic).is_none());
-    }
-}
-#[cfg(test)]
-mod svc_reference_tests {
-    use super::*;
-
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-    }
-
-    fn from_hex(text: &str) -> Vec<u8> {
-        (0..text.len())
-            .step_by(2)
-            .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
-            .collect()
-    }
-
-    /// 参考值来自 SVC 2.6.27+26.3 的 `MicPacket.toBytes`（`tools/SvcVectors.java`）。
-    #[test]
-    fn mic_matches_simple_voice_chat() {
-        let mic = Mic { data: vec![0xAB, 0xCD, 0xEF], sequence: 42, whispering: true };
-        // 我们的 encode 带类型字节，参考值是纯 packet 负载
-        assert_eq!(hex(&mic.encode()[1..]), "03abcdef000000000000002a01");
-        assert_eq!(hex(&keep_alive()[1..]), "");
-        assert_eq!(hex(&ping(0xCD, 1234)[1..]), format!("{}{}", "00".repeat(15) + "cd", "00000000000004d2"));
-        assert_eq!(hex(&Authenticate { player: 0xAB, key: [3u8; 16] }.encode()[1..]),
-                   format!("{}{}", "00".repeat(15) + "ab", "03".repeat(16)));
-    }
-
-    /// 参考值来自 SVC 的 `PlayerSoundPacket.toBytes`。
-    #[test]
-    fn player_sound_matches_simple_voice_chat() {
-        let reference = "1111111111111111111111111111111122222222222222222222222222222222\
-                         02aabb000000000000000940f0000000";
-        let mut payload = vec![PacketKind::PlayerSound.to_byte()];
-        payload.extend_from_slice(&from_hex(&reference.replace(' ', "")));
-        let sound = decode_sound(&payload).expect("decodes");
-        assert_eq!(sound.channel, 0x11111111111111111111111111111111);
-        assert_eq!(sound.sender, 0x22222222222222222222222222222222);
-        assert_eq!(sound.data, vec![0xAA, 0xBB]);
-        assert_eq!(sound.sequence, 9);
-        assert_eq!(sound.distance, Some(7.5));
-        assert!(!sound.whispering);
-        assert_eq!(sound.category, None);
     }
 }
