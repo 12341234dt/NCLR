@@ -20,7 +20,7 @@ index b20da24..050e91c 100644
  pub fn set_ios_hardware_input(attached: bool, mouse: bool) {
 -    IOS_HARDWARE_INPUT.store(attached, Ordering::SeqCst);
 +    IOS_HARDWARE_ATTACHED.store(attached, Ordering::SeqCst);
-     IOS_HARDWARE_MOUSE.store(attached && mouse, Ordering::SeqCst);
+     IOS_HARDWARE_MOUSE.store(mouse, Ordering::SeqCst);
 +    if !attached {
 +        note_ios_touch_input();
 +    }

@@ -1771,7 +1771,7 @@ index 78cfdee..b20da24 100644
 +#[cfg(target_os = "ios")]
 +pub fn set_ios_hardware_input(attached: bool, mouse: bool) {
 +    IOS_HARDWARE_INPUT.store(attached, Ordering::SeqCst);
-+    IOS_HARDWARE_MOUSE.store(attached && mouse, Ordering::SeqCst);
++    IOS_HARDWARE_MOUSE.store(mouse, Ordering::SeqCst);
 +}
 +
 +#[cfg(target_os = "ios")]

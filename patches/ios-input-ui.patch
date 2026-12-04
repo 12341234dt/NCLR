@@ -328,7 +328,7 @@ index 1da1619..4439e31 100644
 @@ -86,18 +86,21 @@ pub(crate) fn take_ios_motion() -> [f64; 2] {
  pub fn set_ios_hardware_input(attached: bool, mouse: bool) {
      IOS_HARDWARE_ATTACHED.store(attached, Ordering::SeqCst);
-     IOS_HARDWARE_MOUSE.store(attached && mouse, Ordering::SeqCst);
+     IOS_HARDWARE_MOUSE.store(mouse, Ordering::SeqCst);
 -    if !attached {
 -        note_ios_touch_input();
 -    }

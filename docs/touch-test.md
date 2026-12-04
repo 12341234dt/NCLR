@@ -9,6 +9,7 @@
 - 只有 `extendedGamepad` 才接管触控；杂牌/非标准手柄不再关掉触摸。
 - 鼠标：`GCMouseDidConnectNotification` 直接挂 handler（iPhone 上 `.mice` 为空也能用）。
 - 键盘：切后台/失焦释放所有按键，避免卡键。
+- 引擎补丁：`IOS_HARDWARE_MOUSE` 改为按 shell 报告的“鼠标存在”设置，不再要求同时有手柄；单接鼠标也能进入指针捕获/视角。
 - iPhone 不再挂 pointer lock / hover / `UIPointerInteraction`，这些只在 iPad 生效。
 
 ## 打包
