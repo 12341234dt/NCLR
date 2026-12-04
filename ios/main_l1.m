@@ -1695,9 +1695,17 @@ static UIView *NCLRTouchSurface(UIWindow *window, UIView *gameView) {
 /// scene list having caught up with a window that was created a moment ago.
 - (void)ensureTouchBridgeOnWindow:(UIWindow *)window {
     if (!NCLRNeedsTouchBridge()) return;
-    if (!window || window.hidden || window.alpha < 0.01) return;
+    if (!window || window.hidden || window.alpha < 0.01) {
+        static BOOL logged;
+        if (!logged && self.running) {
+            logged = YES;
+            NCLRLog(@"touch bridge: no visible window yet");
+        }
+        return;
+    }
     UIView *game = NCLRFindGameView(window);
     if (!game && !self.running) return;
+    if ([window.rootViewController isKindOfClass:UIAlertController.class]) return;
     window.userInteractionEnabled = YES;
     if (self.touchForwarder && self.touchForwarderWindow == window &&
         self.touchForwarder.view == window) {

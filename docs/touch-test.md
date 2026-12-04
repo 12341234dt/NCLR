@@ -3,6 +3,7 @@
 ## 这版改了什么
 
 - 触摸桥不再依赖 `WinitUIView` 类名：只要游戏窗口可见就安装，转发坐标用窗口 surface 像素。
+- 桥安装在 UIKit 的 key-window 通知所给的那个窗口上，不再依赖 scene 列表已经收录新窗口。
 - 触摸开始时先把游戏窗口设为 key（`send_touch` 在无 key window 时会丢弃事件）。
 - `delaysTouchesBegan = YES`，桥成为唯一触摸来源，避免“原生 Started 被取消、合成事件又没到”。
 - 没有可转发窗口时不再取消手指（fail-open），并写日志。
