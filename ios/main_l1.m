@@ -412,6 +412,13 @@ static NSString *NCLRDocuments(void) {
     return paths.firstObject ?: NSTemporaryDirectory();
 }
 
+/// A user-visible switch: dropping a file into Documents (Files app, no
+/// rebuild) flips a diagnostic or compatibility behaviour on one device.
+static BOOL NCLRFlagFile(NSString *name) {
+    return [[NSFileManager defaultManager]
+        fileExistsAtPath:[NCLRDocuments() stringByAppendingPathComponent:name]];
+}
+
 #pragma mark - Startup diagnostics
 
 /// A plain-text breadcrumb trail in Documents (reachable through the Files app
@@ -1136,8 +1143,10 @@ static BOOL NCLRNeedsTouchBridge(void) {
         if (force && [force boolValue]) {
             enabled = YES;
         }
-        NSString *flag = [NCLRDocuments() stringByAppendingPathComponent:@"disable-touch-bridge.txt"];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:flag]) {
+        if (NCLRFlagFile(@"force-touch-bridge.txt")) {
+            enabled = YES;
+        }
+        if (NCLRFlagFile(@"disable-touch-bridge.txt")) {
             enabled = NO;
         }
     });
@@ -1767,7 +1776,8 @@ static UIView *NCLRTouchSurface(UIWindow *window, UIView *gameView) {
     // with an extended profile owns its own UI and takes the touch layer away.
     BOOL controller = self.controller.extendedGamepad != nil;
     id keepTouch = [NSUserDefaults.standardUserDefaults objectForKey:@"NCLRKeepTouchWithGamepad"];
-    if (controller && keepTouch && [keepTouch boolValue]) {
+    if (controller && ((keepTouch && [keepTouch boolValue]) ||
+                       NCLRFlagFile(@"keep-touch-with-gamepad.txt"))) {
         controller = NO;
     }
     horizon_ios_set_hardware_input(controller ? 1 : 0, hasMouse ? 1 : 0);
