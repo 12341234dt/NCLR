@@ -1974,6 +1974,12 @@ static void NCLRHideGameWindows(void) {
         case 2: slot = &_middleDown; break;
         default: return;
     }
+    static int logged;
+    if (logged < 8) {
+        logged++;
+        NCLRLog(@"mouse: button=%d down=%d lockDesired=%d lockHeld=%d realMouse=%d",
+                button, down, self.lockDesired, self.lockHeld, self.realMouse);
+    }
     if (*slot == down) return;
     *slot = down;
     horizon_ios_hardware_mouse_button(button, down ? 1 : 0);
@@ -1987,9 +1993,11 @@ static void NCLRHideGameWindows(void) {
 }
 
 - (void)syncSystemPointerHidden {
-    if (!NCLRIsPadIdiom()) {
-        // No system pointer exists on iPhone; drop an interaction a previous
-        // build may have left over the game.
+    BOOL hideOnIPhone = NCLRFlagFile(@"hide-system-pointer-on-iphone.txt");
+    if (!NCLRIsPadIdiom() && !hideOnIPhone) {
+        // No system pointer exists on iPhone by default; drop an interaction a
+        // previous build may have left over the game. A tester can opt in with
+        // the flag above if iOS 18 shows a pointer for a connected mouse.
         if (self.pointerHiding) {
             [self.pointerHidingView removeInteraction:self.pointerHiding];
             self.pointerHiding = nil;
@@ -1998,11 +2006,11 @@ static void NCLRHideGameWindows(void) {
         return;
     }
     UIView *view = [self pointerTargetView];
-    // The game draws its own cursor dot in every screen now, so the system
-    // arrow is hidden whenever a real mouse is attached while the game runs:
-    // two pointers can only disagree about where a click lands. Without a
-    // mouse (touch, controller) there is no arrow to hide.
-    NCLRSystemPointerHidden = NCLRPointerLockWanted && (self.lockHeld || self.realMouse);
+    // The game draws its own cursor dot in every screen, so the system arrow
+    // is hidden whenever a real mouse is attached while the game runs, in
+    // every screen: two pointers can only disagree about where a click lands.
+    // Without a mouse (touch, controller) there is no arrow to hide.
+    NCLRSystemPointerHidden = self.realMouse;
     [self ensureHoverForView:view];
     if (self.pointerHiding && self.pointerHidingView == view) {
         if (NCLRSystemPointerHidden != self.pointerHidden) {
