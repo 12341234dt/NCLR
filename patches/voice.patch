@@ -102,10 +102,10 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..78ea592
+index 0000000..3da5e91
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
-@@ -0,0 +1,324 @@
+@@ -0,0 +1,310 @@
 +//! Simple Voice Chat client (game/voice): control-plane handshake, the UDP audio
 +//! link, playback through the engine's own mixer, microphone capture, and the
 +//! touch panel's group commands.
@@ -316,25 +316,11 @@ index 0000000..78ea592
 +        );
 +        let Some(decoder) = self.voice_decoder.as_mut() else { return };
 +        let Ok(pcm) = decoder.decode(&sound.data) else { return };
-+        let mut samples = pcm.to_vec();
-+        // SVC sends only a distance, not a direction: scale by it and play centred,
-+        // so the volume is right without putting everyone on one side.
-+        if !sound.is_group() {
-+            let range = self
-+                .voice
-+                .secret()
-+                .map(|secret| secret.distance as f32)
-+                .unwrap_or(48.0);
-+            let gain = horizon_voice::proximity_gain(sound.distance.unwrap_or(0.0), range);
-+            if gain <= 0.0 {
-+                return;
-+            }
-+            if (gain - 1.0).abs() > f32::EPSILON {
-+                for sample in &mut samples {
-+                    *sample *= gain;
-+                }
-+            }
-+        }
++        let samples = pcm.to_vec();
++        // SVC 的 PlayerSoundPacket.distance 是「最大语音距离」常量（48），不是说话者
++        // 到听者的实际距离；实际距离需要把 sender UUID 映射到实体位置。这里先全音量
++        // 播放（否则 proximity_gain(48, 48) 会把所有声音静音）。距离衰减/方向留待
++        // UUID→位置映射补齐后交给引擎的 push_voice(at: Some(...))。
 +        self.audio.push_voice(
 +            MOD_ID,
 +            sound.sender,
