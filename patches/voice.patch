@@ -40,7 +40,7 @@ index 7b7a557..ea1e8dd 100644
  horizon-engine-slots = { path = "../horizon-engine-slots" }
  horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 55bd735..5698532 100644
+index 55bd735..a431025 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -111,6 +111,7 @@ pub mod points {
@@ -51,7 +51,7 @@ index 55bd735..5698532 100644
  use event_loop::EventLoopCtl;
  use hand::interact_location;
  pub(crate) use hit::Hit;
-@@ -1759,6 +1760,54 @@ struct Game<'a> {
+@@ -1759,6 +1760,44 @@ struct Game<'a> {
      attachment_indexes: attachment_index::Indexes,
      /// Connected to a server: the world comes from the network (game/network/remote/mod.rs).
      remote: Option<remote::Remote>,
@@ -93,20 +93,10 @@ index 55bd735..5698532 100644
 +    voice_mic_wait: u32,
 +    /// Whether the microphone audio is actually sent (mute keeps capture alive).
 +    voice_transmit: bool,
-+    /// Smoothed microseconds `tick_voice` costs per tick.
-+    voice_tick_us: u32,
-+    /// Smoothed milliseconds between ticks (50 = healthy 20 tps).
-+    voice_tick_ms: u32,
-+    /// When the last tick ran, for the interval above.
-+    voice_last_tick: Option<std::time::Instant>,
-+    /// Microseconds the last Opus encode took.
-+    voice_encode_us: u32,
-+    /// Microseconds the last Opus decode took.
-+    voice_decode_us: u32,
      /// The current connection came from Realms (retained for reconnect).
      realm_session: bool,
      /// Replay playback (game/replay.rs), and Horizon Studio's editor on it (game/studio.rs).
-@@ -4483,6 +4532,7 @@ impl Game<'_> {
+@@ -4483,6 +4522,7 @@ impl Game<'_> {
      }
      fn tick(&mut self) -> Result<()> {
          self.expire_client_cracks();
@@ -114,7 +104,7 @@ index 55bd735..5698532 100644
          if self.agent.hold_server {
              return Ok(());
          }
-@@ -11065,6 +11115,31 @@ impl<'a> Game<'a> {
+@@ -11065,6 +11105,26 @@ impl<'a> Game<'a> {
              entity_initialization: Default::default(),
              attachment_indexes: Default::default(),
              remote: None,
@@ -138,11 +128,6 @@ index 55bd735..5698532 100644
 +            voice_mic_failures: 0,
 +            voice_mic_wait: 100,
 +            voice_transmit: true,
-+            voice_tick_us: 0,
-+            voice_tick_ms: 0,
-+            voice_last_tick: None,
-+            voice_encode_us: 0,
-+            voice_decode_us: 0,
              realm_session: false,
              replay: Default::default(),
              studio: Default::default(),
@@ -189,10 +174,10 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..8b801dc
+index 0000000..a252d32
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
-@@ -0,0 +1,467 @@
+@@ -0,0 +1,438 @@
 +//! Simple Voice Chat client (game/voice): control-plane handshake, the UDP audio
 +//! link, playback through the engine's own mixer, microphone capture, and the
 +//! touch panel's group commands.
@@ -209,7 +194,7 @@ index 0000000..8b801dc
 +const MOD_ID: &str = "nclrvoice";
 +
 +/// 状态文件里的构建标识，用于确认手机上跑的是哪一版。
-+const BUILD: &str = "svc21";
++const BUILD: &str = "svc22";
 +
 +impl super::Game<'_> {
 +    /// Once per tick: handshake, link, both audio directions, panel commands.
@@ -257,16 +242,6 @@ index 0000000..8b801dc
 +                self.start_voice_link(&secret);
 +            }
 +        }
-+        // Wall time between ticks: 20 tps is 50 ms. Far above that means the game loop
-+        // itself is starved, which is what a "0 FPS" report actually looks like.
-+        let now = std::time::Instant::now();
-+        if let Some(last) = self.voice_last_tick {
-+            let ms = now.duration_since(last).as_millis().min(1000) as u32;
-+            self.voice_tick_ms = (self.voice_tick_ms * 7 + ms) / 8;
-+        }
-+        self.voice_last_tick = Some(now);
-+
-+        let started = std::time::Instant::now();
 +        self.pump_voice();
 +        self.pump_mic();
 +        // The panel writes a file; polling it every tick is 20 opens a second for
@@ -275,10 +250,6 @@ index 0000000..8b801dc
 +            self.pump_commands();
 +        }
 +        self.write_group_list();
-+        let elapsed = started.elapsed();
-+        let micros = elapsed.as_micros().min(u128::from(u32::MAX)) as u32;
-+        // Exponential moving average, so one slow tick does not read as the steady cost.
-+        self.voice_tick_us = (self.voice_tick_us * 7 + micros) / 8;
 +        self.voice_status_tick = self.voice_status_tick.wrapping_add(1);
 +        if self.voice_status_tick % 20 == 1 {
 +            self.write_status();
@@ -405,7 +376,7 @@ index 0000000..8b801dc
 +        }
 +        // Local test only: a 440 Hz tone instead of a microphone.
 +        if std::env::var_os("NCLR_VOICE_TEST_TONE").is_some() {
-+            let mut pcm = [0.0f32; horizon_voice::codec::FRAME_60MS];
++            let mut pcm = [0.0f32; horizon_voice::codec::FRAME];
 +            for (index, sample) in pcm.iter_mut().enumerate() {
 +                let seconds = index as f32 / horizon_voice::codec::RATE as f32;
 +                *sample = 0.2 * (2.0 * std::f32::consts::PI * 440.0 * seconds).sin();
@@ -435,9 +406,9 @@ index 0000000..8b801dc
 +            self.voice_mic_live = true;
 +            self.voice_mic_failures = 0;
 +        }
-+        while self.voice_mic_pending.len() < horizon_voice::codec::FRAME_60MS {
-+            let need = horizon_voice::codec::FRAME_60MS - self.voice_mic_pending.len();
-+            let mut scratch = [0.0f32; horizon_voice::codec::FRAME_60MS];
++        while self.voice_mic_pending.len() < horizon_voice::codec::FRAME {
++            let need = horizon_voice::codec::FRAME - self.voice_mic_pending.len();
++            let mut scratch = [0.0f32; horizon_voice::codec::FRAME];
 +            let Some(frames) = horizon_voice::mic::read(&mut scratch[..need]) else { break };
 +            self.voice_mic_pending.extend_from_slice(&scratch[..frames]);
 +            if frames < need {
@@ -446,25 +417,25 @@ index 0000000..8b801dc
 +        }
 +        // A second of backlog means the tick loop fell behind; keeping it would add
 +        // latency for the whole session, so drop the oldest audio instead.
-+        let backlog = horizon_voice::codec::FRAME_60MS * 17;
++        let backlog = horizon_voice::codec::FRAME * 17;
 +        if self.voice_mic_pending.len() > backlog {
 +            let excess = self.voice_mic_pending.len() - backlog;
 +            self.voice_mic_pending.drain(..excess);
 +        }
-+        // Muted: keep draining the capture ring so unmuting does not replay old audio,
-+        // but do not spend a single encode on it.
++        // Muted: keep draining the capture ring so unmuting does not replay old audio.
 +        if !self.voice_transmit {
 +            self.voice_mic_pending.clear();
 +            return;
 +        }
-+        // 60 ms frames: at 20 ticks a second one encode per tick is already more audio
-+        // than real time, so the encoder never runs twice in one tick.
-+        let frame_len = horizon_voice::codec::FRAME_60MS;
-+        if self.voice_mic_pending.len() < frame_len {
-+            return;
++        // 20 ms frames; four per tick keeps up with real time on a 20 tps loop.
++        for _ in 0..4 {
++            if self.voice_mic_pending.len() < horizon_voice::codec::FRAME {
++                return;
++            }
++            let frame: Vec<f32> =
++                self.voice_mic_pending.drain(..horizon_voice::codec::FRAME).collect();
++            self.send_voice_frame(&frame);
 +        }
-+        let frame: Vec<f32> = self.voice_mic_pending.drain(..frame_len).collect();
-+        self.send_voice_frame(&frame);
 +    }
 +
 +    /// Encodes one frame and queues it on the link; counts it and tracks the mic peak.
@@ -484,12 +455,6 @@ index 0000000..8b801dc
 +        // Silence costs as much to encode as speech, and a muted microphone is silent for
 +        // most of a session. Skip those frames: the listener hears the same nothing, and
 +        // the encoder (a pure-Rust port at complexity 9) stops eating the game's frame.
-+        // Only true digital silence is skipped. Quiet speech has to reach the encoder:
-+        // the AGC below lifts it, and a higher gate would silently drop the player.
-+        const SILENCE: f32 = 0.0008;
-+        if peak < SILENCE {
-+            return;
-+        }
 +        // A silent frame keeps the previous gain instead of slamming it to maximum.
 +        if peak > AGC_FLOOR {
 +            let wanted = (AGC_TARGET / peak).clamp(1.0, AGC_MAX);
@@ -514,9 +479,7 @@ index 0000000..8b801dc
 +        else {
 +            return;
 +        };
-+        let started = std::time::Instant::now();
 +        let Ok(packet) = encoder.encode(samples) else { return };
-+        self.voice_encode_us = started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
 +        if link.send_mic(&packet, false).is_ok() {
 +            self.voice_frames_sent = self.voice_frames_sent.wrapping_add(1);
 +        }
@@ -538,10 +501,8 @@ index 0000000..8b801dc
 +            self.voice_decoders.insert(sound.sender, decoder);
 +        }
 +        let Some(decoder) = self.voice_decoders.get_mut(&sound.sender) else { return };
-+        let started = std::time::Instant::now();
 +        let Ok(pcm) = decoder.decode(&sound.data) else { return };
 +        let pcm = pcm.to_vec();
-+        self.voice_decode_us = started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
 +        self.voice_last_sequence.insert(sound.sender, sound.sequence);
 +
 +        // SVC's Opus output sits well below full scale on a phone speaker; lift it and
@@ -634,7 +595,7 @@ index 0000000..8b801dc
 +        let _ = std::fs::create_dir_all(&directory);
 +        let secret = self.voice.secret();
 +        let text = format!(
-+            "build={}\nlink={}\nauthenticated={}\nmic={}\ngroup={}\nudp_port={}\nrange={}\ngroups={}\nframes_sent={}\nsounds={}\npush_ok={}\nmic_peak={:.3}\nvoice_on={}\ntick_us={}\ntick_ms={}\nenc_us={}\ndec_us={}\nmic_fail={}\n",
++            "build={}\nlink={}\nauthenticated={}\nmic={}\ngroup={}\nudp_port={}\nrange={}\ngroups={}\nframes_sent={}\nsounds={}\npush_ok={}\nmic_peak={:.3}\nvoice_on={}\n",
 +            BUILD,
 +            if self.voice_link.is_some() { "up" } else { "down" },
 +            self.voice_authenticated,
@@ -651,11 +612,6 @@ index 0000000..8b801dc
 +            self.voice_push_ok,
 +            self.voice_mic_peak,
 +            self.voice_transmit,
-+            self.voice_tick_us,
-+            self.voice_tick_ms,
-+            self.voice_encode_us,
-+            self.voice_decode_us,
-+            self.voice_mic_failures,
 +        );
 +        let _ = std::fs::write(directory.join("nclrvoice-status.txt"), text);
 +    }
