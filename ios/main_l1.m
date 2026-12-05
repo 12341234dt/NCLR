@@ -593,9 +593,63 @@ static void NCLRVoiceMenu(void) {
     [controller presentViewController:sheet animated:YES completion:nil];
 }
 
+// The overlay must not swallow gameplay touches: only its own controls take them.
+@interface NCLRVoicePanelView : UIView
+@end
+@implementation NCLRVoicePanelView
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    for (UIView *view in self.subviews) {
+        if (view.hidden || view.alpha < 0.05) continue;
+        if (CGRectContainsPoint(view.frame, point)) return YES;
+    }
+    return NO;
+}
+@end
+
+// A long press opens the group menu; a tap toggles voice.
+@interface NCLRVoiceHoldTarget : NSObject
+@end
+@implementation NCLRVoiceHoldTarget
+- (void)hold:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state == UIGestureRecognizerStateBegan) NCLRVoiceMenu();
+}
+@end
+
+static UIButton *NCLRVoicePanelButton = nil;
+static NSTimer *NCLRVoicePanelTimer = nil;
+static NCLRVoiceHoldTarget *NCLRVoiceHold = nil;
+
+// The engine publishes the truth in Documents/config/nclrvoice-status.txt, so the icon
+// shows what the game does rather than what was last tapped.
+static BOOL NCLRVoiceStatusOn(void) {
+    NSString *path = [NCLRDocuments() stringByAppendingPathComponent:@"config/nclrvoice-status.txt"];
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if (text == nil) return YES;
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        if ([line hasPrefix:@"voice_on="]) return [line hasSuffix:@"true"];
+    }
+    return YES;
+}
+
+static void NCLRVoicePanelRefresh(void) {
+    UIButton *button = NCLRVoicePanelButton;
+    if (button == nil) return;
+    BOOL on = NCLRVoiceStatusOn();
+    UIImage *image = [UIImage systemImageNamed:(on ? @"mic.fill" : @"mic.slash.fill")];
+    if (image != nil) {
+        [button setImage:image forState:UIControlStateNormal];
+    }
+    button.tintColor = on
+        ? UIColor.whiteColor
+        : [UIColor colorWithRed:1.0 green:0.45 blue:0.45 alpha:1.0];
+    button.backgroundColor = [UIColor colorWithWhite:0.0 alpha:(on ? 0.32 : 0.55)];
+}
+
 static void NCLRVoicePanelShowOnMain(BOOL show) {
     if (!show) {
         NCLRVoicePanelWindow.hidden = YES;
+        [NCLRVoicePanelTimer invalidate];
+        NCLRVoicePanelTimer = nil;
         return;
     }
     if (NCLRVoicePanelWindow == nil) {
@@ -611,21 +665,39 @@ static void NCLRVoicePanelShowOnMain(BOOL show) {
         window.windowLevel = UIWindowLevelStatusBar + 1;
         window.backgroundColor = UIColor.clearColor;
         UIViewController *controller = [UIViewController new];
+        controller.view = [NCLRVoicePanelView new];
         controller.view.backgroundColor = UIColor.clearColor;
         UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-        [button setTitle:@"🎙" forState:UIControlStateNormal];
-        button.titleLabel.font = [UIFont systemFontOfSize:26.0];
-        button.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.35];
-        button.layer.cornerRadius = 26.0;
-        [button addAction:[UIAction actionWithHandler:^(UIAction *action) { NCLRVoiceMenu(); }]
-              forControlEvents:UIControlEventTouchUpInside];
+        button.layer.cornerRadius = 29.0;
+        button.tintColor = UIColor.whiteColor;
+        button.imageView.contentMode = UIViewContentModeScaleAspectFit;
+        [button addAction:[UIAction actionWithHandler:^(UIAction *action) {
+            NCLRVoiceQueue(@"toggle");
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ NCLRVoicePanelRefresh(); });
+        }] forControlEvents:UIControlEventTouchUpInside];
+        NCLRVoiceHold = [NCLRVoiceHoldTarget new];
+        UILongPressGestureRecognizer *hold =
+            [[UILongPressGestureRecognizer alloc] initWithTarget:NCLRVoiceHold action:@selector(hold:)];
+        hold.minimumPressDuration = 0.5;
+        [button addGestureRecognizer:hold];
         [controller.view addSubview:button];
+        // Bottom-left, clear of the home indicator.
         CGRect bounds = scene.coordinateSpace.bounds;
-        button.frame = CGRectMake(CGRectGetMaxX(bounds) - 74.0, CGRectGetMinY(bounds) + 74.0, 52.0, 52.0);
+        button.frame = CGRectMake(CGRectGetMinX(bounds) + 18.0,
+                                  CGRectGetMaxY(bounds) - 96.0, 58.0, 58.0);
         window.rootViewController = controller;
+        NCLRVoicePanelButton = button;
         NCLRVoicePanelWindow = window;
     }
     NCLRVoicePanelWindow.hidden = NO;
+    NCLRVoicePanelRefresh();
+    if (NCLRVoicePanelTimer == nil) {
+        NCLRVoicePanelTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES
+                                                               block:^(NSTimer *timer) {
+            NCLRVoicePanelRefresh();
+        }];
+    }
 }
 
 // The engine calls the audio-session hook from its tick thread; UIKit wants main.
