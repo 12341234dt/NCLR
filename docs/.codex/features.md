@@ -1,6 +1,6 @@
 # 用户界面功能
 
-Last reviewed 2026-12-01
+Last reviewed 2026-12-05
 
 ## SwiftUI 侧边栏
 
@@ -10,6 +10,15 @@ Last reviewed 2026-12-01
 - 品牌与账号背景使用同一主题底色，在内容边缘以 32pt 的透明渐变连续淡出。首尾导航滚动目标包含 32pt 占位，默认及返回主页时避开渐变。减少透明度开启时使用实色背景。
 - 导航和账号点击通过回调交给 `ios/main_l1.m` 的 `showPage:`，账号名称和头像由原有认证状态更新。
 - 选中背景通过 SwiftUI 行锚点定位单个 Core Animation 图层，使用刚度 280、阻尼 26 的位置与尺寸弹簧动画，时长由弹簧稳定时间决定，并请求屏幕支持的 60–120Hz 范围，响应系统减少动态效果设置。导航按需滚动到可见区域。
+
+## 内置资源下载中心
+
+- `ios/NCLRDownloadCenter.swift` 提供模组、光影与资源包浏览、搜索、筛选、详情、版本选择、更新检查和下载任务 UI。侧边栏「下载」位于「资源包」下方；本地模组、光影和资源包页面可直接跳转到对应分类。
+- NCLR 模组通过 `ios/NCLRModCommunity.m` 桥接 `port/hzr-community`：社区签名目录使用 App 内置 Ed25519 信任锚，Rust 核心负责目录、文件哈希、版本、依赖、撤销和安装校验；安装继续调用 Horizon 现有模组包解析、依赖和写入逻辑。
+- 光影和资源包通过 Modrinth API 按 `shader` 与 `resourcepack` 类型浏览和下载。直接使用平台文件 URL，根据 API 提供的 SHA-1、SHA-256 或 SHA-512 校验；ZIP 导入前检查路径、符号链接、条目数量及展开体积。
+- `NSURLSession` 后台下载任务持久化进度、任务状态和断点数据。App 重启后可恢复排队、校验及安装工作；资源导入按项目和版本记录来源关联，更新仅由用户发起。
+- `scripts/check-launcher-source.sh --compile` 编译 Swift 与 Objective-C 桥接；`scripts/verify-launcher-ipa.sh` 检查下载中心和社区安装符号。`scripts/test-resource-downloads.sh` 回归现有官方资源下载器。
+- 2026-12-05 使用生产 Registry 的 revision 12 与内置公钥完成真实签名快照验收；社区 Rust 单元测试 10 项通过。后台恢复、iOS 设备操作和游戏内资源启用仍需真机验收。
 
 ## iOS 启动器页面转场
 

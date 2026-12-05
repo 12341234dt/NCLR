@@ -107,6 +107,7 @@ private struct NCLRSidebarView: View {
         (title: "模组", symbol: "shippingbox.fill"),
         (title: "光影", symbol: "sun.max.fill"),
         (title: "资源包", symbol: "square.grid.2x2.fill"),
+        (title: "下载", symbol: "arrow.down.circle.fill"),
         (title: "触控", symbol: "pointer.arrow.ipad"),
         (title: "设置", symbol: "gearshape.fill")
     ]

@@ -11,6 +11,13 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
+SOURCE_CRATE_OVERLAYS = (
+    "hzr-pack", "hzr-fetch", "hzr-device", "hzr-download", "hzr-community", "hzr-bytecode",
+    "hzr-export", "hzr-export-behaviour", "hzr-export-blocks", "hzr-export-commands",
+    "hzr-export-creative", "hzr-export-entity", "hzr-export-gameplay", "hzr-export-items",
+    "hzr-export-mob", "hzr-export-models", "hzr-export-registries", "hzr-export-render",
+    "hzr-export-shapes", "hzr-export-structure", "hzr-export-world",
+)
 
 
 def run(command, success=True, contains=(), env=None):
@@ -156,7 +163,14 @@ def check_preparation():
             patch_path = ROOT / f'patches/{patch}.patch'
             run(command + ['--check', patch_path], env=env)
             run(command + [patch_path], env=env)
-        print('PASS fresh vendor tree applies the overlays and repeated preparation preserves loader and authentication sources')
+        # Source overlays are copied before patches are applied. Remove them in
+        # the exact reverse of the preparation sequence for the disposable fixture.
+        shutil.rmtree(horizon / 'third_party/winit')
+        for crate in reversed(SOURCE_CRATE_OVERLAYS):
+            shutil.rmtree(horizon / 'crates' / crate)
+        shutil.rmtree(horizon / 'crates/horizon-ios')
+        assert not (horizon / 'crates/hzr-community').exists()
+        print('PASS fresh vendor tree applies and reverses source and patch overlays; repeated preparation preserves loader and authentication sources')
 
 
 def check_ipa(ipa, temporary):
