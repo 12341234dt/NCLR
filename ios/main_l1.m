@@ -513,6 +513,21 @@ static void NCLRConfigureAudioSessionForVoice(void) {
     }
 }
 
+// Voice off: keep the category (so the game's own sound does not jump to the earpiece)
+// but leave the voice-chat mode, whose echo canceller keeps a DSP core busy the whole
+// time it is active.
+static void NCLRConfigureAudioSessionForVoiceIdle(void) {
+    AVAudioSession *audio = AVAudioSession.sharedInstance;
+    [audio setCategory:AVAudioSessionCategoryPlayAndRecord
+           withOptions:AVAudioSessionCategoryOptionDefaultToSpeaker |
+                       AVAudioSessionCategoryOptionMixWithOthers |
+                       AVAudioSessionCategoryOptionAllowBluetooth
+                 error:NULL];
+    [audio setMode:AVAudioSessionModeDefault error:NULL];
+    [audio setActive:YES error:NULL];
+    [audio overrideOutputAudioPort:AVAudioSessionPortOverrideSpeaker error:NULL];
+}
+
 #pragma mark - Voice group panel
 
 // The touch panel for SVC groups. It never calls the engine: it writes one command
@@ -860,9 +875,10 @@ void nclr_voice_mic_stop(void) {
         NCLRVoiceMicCount = 0;
         free(ring);
     }
-    // Deliberately leaves AVAudioSession alone: `key.voice` only stops the in-game
-    // microphone. Switching the session category here re-routes the game's own sound
-    // (and reads to the player as "the system voice was turned off").
+    // Category stays PlayAndRecord so the game's sound does not jump to the earpiece,
+    // but the voice-chat mode (and its echo canceller) is dropped: leaving it on burns a
+    // core for as long as the player keeps voice muted.
+    NCLRConfigureAudioSessionForVoiceIdle();
 }
 
 static char NCLRCrashLogPath[PATH_MAX];
