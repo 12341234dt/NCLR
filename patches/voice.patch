@@ -189,7 +189,7 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..b08db6e
+index 0000000..bd58679
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
 @@ -0,0 +1,470 @@
@@ -209,7 +209,7 @@ index 0000000..b08db6e
 +const MOD_ID: &str = "nclrvoice";
 +
 +/// 状态文件里的构建标识，用于确认手机上跑的是哪一版。
-+const BUILD: &str = "svc19";
++const BUILD: &str = "svc20";
 +
 +impl super::Game<'_> {
 +    /// Once per tick: handshake, link, both audio directions, panel commands.
@@ -411,7 +411,7 @@ index 0000000..b08db6e
 +        }
 +        // Local test only: a 440 Hz tone instead of a microphone.
 +        if std::env::var_os("NCLR_VOICE_TEST_TONE").is_some() {
-+            let mut pcm = [0.0f32; horizon_voice::codec::FRAME];
++            let mut pcm = [0.0f32; horizon_voice::codec::FRAME_60MS];
 +            for (index, sample) in pcm.iter_mut().enumerate() {
 +                let seconds = index as f32 / horizon_voice::codec::RATE as f32;
 +                *sample = 0.2 * (2.0 * std::f32::consts::PI * 440.0 * seconds).sin();
@@ -441,9 +441,9 @@ index 0000000..b08db6e
 +            self.voice_mic_live = true;
 +            self.voice_mic_failures = 0;
 +        }
-+        while self.voice_mic_pending.len() < horizon_voice::codec::FRAME {
-+            let need = horizon_voice::codec::FRAME - self.voice_mic_pending.len();
-+            let mut scratch = [0.0f32; horizon_voice::codec::FRAME];
++        while self.voice_mic_pending.len() < horizon_voice::codec::FRAME_60MS {
++            let need = horizon_voice::codec::FRAME_60MS - self.voice_mic_pending.len();
++            let mut scratch = [0.0f32; horizon_voice::codec::FRAME_60MS];
 +            let Some(frames) = horizon_voice::mic::read(&mut scratch[..need]) else { break };
 +            self.voice_mic_pending.extend_from_slice(&scratch[..frames]);
 +            if frames < need {
@@ -452,19 +452,19 @@ index 0000000..b08db6e
 +        }
 +        // A second of backlog means the tick loop fell behind; keeping it would add
 +        // latency for the whole session, so drop the oldest audio instead.
-+        let backlog = horizon_voice::codec::FRAME * 50;
++        let backlog = horizon_voice::codec::FRAME_60MS * 17;
 +        if self.voice_mic_pending.len() > backlog {
 +            let excess = self.voice_mic_pending.len() - backlog;
 +            self.voice_mic_pending.drain(..excess);
 +        }
-+        for _ in 0..3 {
-+            if self.voice_mic_pending.len() < horizon_voice::codec::FRAME {
-+                return;
-+            }
-+            let frame: Vec<f32> =
-+                self.voice_mic_pending.drain(..horizon_voice::codec::FRAME).collect();
-+            self.send_voice_frame(&frame);
++        // 60 ms frames: at 20 ticks a second one encode per tick is already more audio
++        // than real time, so the encoder never runs twice in one tick.
++        let frame_len = horizon_voice::codec::FRAME_60MS;
++        if self.voice_mic_pending.len() < frame_len {
++            return;
 +        }
++        let frame: Vec<f32> = self.voice_mic_pending.drain(..frame_len).collect();
++        self.send_voice_frame(&frame);
 +    }
 +
 +    /// Encodes one frame and queues it on the link; counts it and tracks the mic peak.

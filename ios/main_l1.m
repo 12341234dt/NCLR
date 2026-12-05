@@ -584,6 +584,20 @@ static void NCLRVoiceAskJoin(void) {
     if (presenter != nil) [presenter presentViewController:alert animated:YES completion:nil];
 }
 
+// Shows the engine's status file in-game, so the numbers do not need a trip to Files.
+static void NCLRVoiceShowStatus(void) {
+    NSString *path = [NCLRDocuments() stringByAppendingPathComponent:@"config/nclrvoice-status.txt"];
+    NSString *body = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if (body.length == 0) {
+        body = @"(还没有状态文件：先进世界并连上服务器)";
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"语音状态"
+        message:body preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+    UIViewController *presenter = NCLRRootViewController();
+    if (presenter != nil) [presenter presentViewController:alert animated:YES completion:nil];
+}
+
 static void NCLRVoiceMenu(void) {
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"语音聊天"
         message:@"同组的人不受距离限制；轻点麦克风图标也可开关语音"
@@ -596,6 +610,8 @@ static void NCLRVoiceMenu(void) {
         handler:^(UIAlertAction *action) { NCLRVoiceAskJoin(); }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"离开" style:UIAlertActionStyleDestructive
         handler:^(UIAlertAction *action) { NCLRVoiceQueue(@"leave"); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"诊断信息" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *action) { NCLRVoiceShowStatus(); }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     UIViewController *controller = NCLRRootViewController();
     if (controller == nil) return;

@@ -9,6 +9,10 @@ use opus_pure::{Application, OpusDecoder, OpusEncoder, MAX_PACKET_BYTES};
 pub const RATE: i32 = 48_000;
 /// 每帧采样数（20 ms）。
 pub const FRAME: usize = 960;
+/// 60 ms, the frame the microphone path sends: one encode per game tick.
+pub const FRAME_60MS: usize = 2880;
+/// Frames Opus accepts (2.5/5/10/20/40/60 ms at 48 kHz).
+pub const FRAME_SIZES: [usize; 4] = [960, 1920, 2880, 5760];
 /// 一帧编码后的字节上限（`AudioUtils.MAX_OPUS_PAYLOAD_SIZE`）。
 pub const MAX_PACKET: usize = 1275;
 
@@ -26,12 +30,16 @@ impl Encoder {
 
     /// 把 960 个单声道 f32 编成一帧 Opus。
     pub fn encode(&mut self, pcm: &[f32]) -> Result<Vec<u8>, String> {
-        if pcm.len() != FRAME {
-            return Err(format!("expected {FRAME} samples, got {}", pcm.len()));
+        // 20, 40 or 60 ms frames are all legal Opus and decode the same on the other side.
+        // Longer frames mean fewer encoder calls per second, which is what keeps the tick
+        // thread from being eaten on a phone.
+        let frame = pcm.len();
+        if !crate::codec::FRAME_SIZES.contains(&frame) {
+            return Err(format!("unsupported frame of {frame} samples"));
         }
         let written = self
             .inner
-            .encode(pcm, FRAME, &mut self.packet)
+            .encode(pcm, frame, &mut self.packet)
             .map_err(|error| error.to_string())?;
         if written > MAX_PACKET {
             return Err(format!("opus frame {written} bytes exceeds {MAX_PACKET}"));
