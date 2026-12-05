@@ -4,6 +4,8 @@
 #import "NCLRAccountSheets.h"
 #import "NCLRTouchpad.h"
 #import "NCLRResourceDownloader.h"
+#import "NCLRDownloadCenter.h"
+#import "NCLRModCommunity.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMotion/CoreMotion.h>
 #import <CoreImage/CoreImage.h>
@@ -111,7 +113,8 @@ static NSString *const kNCLRClientKey = @"NCLRMicrosoftClientID";
 static NSString *const kNCLRDefaultClientID = @"da723f82-1e03-48ef-b3ae-313b2e4c34ca";
 static NSString *const kNCLRAccountNameKey = @"NCLRAccountName";
 static NSString *const kNCLRAccountUUIDKey = @"NCLRAccountUUID";
-static const NSInteger NCLRAccountPage = 7;
+static const NSInteger NCLRDownloadPage = 5;
+static const NSInteger NCLRAccountPage = 8;
 
 static BOOL NCLRIsValidPlayerName(NSString *name) {
     NSCharacterSet *invalid = [[NSCharacterSet characterSetWithCharactersInString:
@@ -3683,6 +3686,7 @@ typedef void (^NCLRAuthCompletion)(NSString *token, NSString *name, NSString *er
 @property (nonatomic, strong) NSLayoutConstraint *stackTrailing;
 @property (nonatomic, copy) void (^onDataChanged)(void);
 @property (nonatomic, copy) void (^onOpenAccount)(void);
+@property (nonatomic, copy) void (^onOpenDownload)(NSInteger category);
 - (void)setupPage;
 - (UILabel *)label:(NSString *)text size:(CGFloat)size weight:(UIFontWeight)weight color:(UIColor *)color;
 - (UIView *)card;
@@ -3692,6 +3696,12 @@ typedef void (^NCLRAuthCompletion)(NSString *token, NSString *name, NSString *er
                    subtitle:(NSString *)subtitle
                 actionTitle:(NSString *)actionTitle
                      action:(SEL)action;
+- (UIView *)headerWithTitle:(NSString *)title
+                   subtitle:(NSString *)subtitle
+                actionTitle:(NSString *)actionTitle
+                     action:(SEL)action
+        secondaryActionTitle:(NSString *)secondaryActionTitle
+            secondaryAction:(SEL)secondaryAction;
 - (UIView *)rowWithTitle:(NSString *)title detail:(NSString *)detail;
 @end
 
@@ -3786,6 +3796,16 @@ typedef void (^NCLRAuthCompletion)(NSString *token, NSString *name, NSString *er
                    subtitle:(NSString *)subtitle
                 actionTitle:(NSString *)actionTitle
                      action:(SEL)action {
+    return [self headerWithTitle:title subtitle:subtitle actionTitle:actionTitle action:action
+             secondaryActionTitle:nil secondaryAction:nil];
+}
+
+- (UIView *)headerWithTitle:(NSString *)title
+                   subtitle:(NSString *)subtitle
+                actionTitle:(NSString *)actionTitle
+                     action:(SEL)action
+        secondaryActionTitle:(NSString *)secondaryActionTitle
+            secondaryAction:(SEL)secondaryAction {
     UIView *header = [[UIView alloc] init];
     header.translatesAutoresizingMaskIntoConstraints = NO;
     UILabel *titleLabel = [self label:title size:28.0 weight:UIFontWeightBold
@@ -3801,15 +3821,28 @@ typedef void (^NCLRAuthCompletion)(NSString *token, NSString *name, NSString *er
         [subtitleLabel.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:4.0],
         [subtitleLabel.bottomAnchor constraintEqualToAnchor:header.bottomAnchor],
     ]];
-    if (actionTitle.length > 0) {
-        UIButton *button = [self button:actionTitle action:action primary:NO];
-        [header addSubview:button];
+    if (actionTitle.length > 0 || secondaryActionTitle.length > 0) {
+        NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+        if (actionTitle.length > 0) {
+            [buttons addObject:[self button:actionTitle action:action primary:NO]];
+        }
+        if (secondaryActionTitle.length > 0) {
+            [buttons addObject:[self button:secondaryActionTitle action:secondaryAction primary:NO]];
+        }
+        UIStackView *buttonStack = [[UIStackView alloc] initWithArrangedSubviews:buttons];
+        buttonStack.axis = UILayoutConstraintAxisHorizontal;
+        buttonStack.alignment = UIStackViewAlignmentCenter;
+        buttonStack.spacing = 8.0;
+        buttonStack.translatesAutoresizingMaskIntoConstraints = NO;
+        [header addSubview:buttonStack];
+        for (UIView *button in buttons) {
+            [button.widthAnchor constraintGreaterThanOrEqualToConstant:78.0].active = YES;
+        }
         [NSLayoutConstraint activateConstraints:@[
-            [button.trailingAnchor constraintEqualToAnchor:header.trailingAnchor],
-            [button.centerYAnchor constraintEqualToAnchor:titleLabel.centerYAnchor],
-            [button.widthAnchor constraintGreaterThanOrEqualToConstant:100.0],
+            [buttonStack.trailingAnchor constraintEqualToAnchor:header.trailingAnchor],
+            [buttonStack.centerYAnchor constraintEqualToAnchor:titleLabel.centerYAnchor],
         ]];
-        [titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:button.leadingAnchor constant:-12.0].active = YES;
+        [titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:buttonStack.leadingAnchor constant:-12.0].active = YES;
     } else {
         [titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:header.trailingAnchor].active = YES;
     }
@@ -4645,7 +4678,9 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [self setupPage];
     [self.stack addArrangedSubview:[self headerWithTitle:@"模组"
                                                 subtitle:@"导入、启用和删除本地模组"
-                                             actionTitle:@"导入模组" action:@selector(importTapped)]];
+                                             actionTitle:@"导入模组" action:@selector(importTapped)
+                                  secondaryActionTitle:@"下载"
+                                      secondaryAction:@selector(downloadTapped)]];
     NSString *refusals = NCLRWasmRefusalText();
     if (refusals.length > 0) {
         UIView *warning = [self card];
@@ -4726,6 +4761,10 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [self presentViewController:picker animated:YES completion:nil];
 }
 
+- (void)downloadTapped {
+    if (self.onOpenDownload) self.onOpenDownload(0);
+}
+
 - (void)documentPicker:(UIDocumentPickerViewController *)controller
     didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSString *error = nil;
@@ -4755,6 +4794,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 @property (nonatomic, copy) NSString *emptyText;
 @property (nonatomic, copy) NSString *noteText;
 @property (nonatomic, copy) NSArray<NSString *> *extensions;
+@property (nonatomic, assign) NSInteger downloadCategory;
 @end
 
 @implementation NCLRPackController
@@ -4779,7 +4819,9 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [self setupPage];
     [self.stack addArrangedSubview:[self headerWithTitle:self.pageTitle ?: @"文件"
                                                 subtitle:self.pageSubtitle ?: @"导入本地文件"
-                                             actionTitle:@"导入" action:@selector(importTapped)]];
+                                             actionTitle:@"导入" action:@selector(importTapped)
+                                  secondaryActionTitle:@"下载"
+                                      secondaryAction:@selector(downloadTapped)]];
     NSArray<NSString *> *files = [[NSFileManager defaultManager]
         contentsOfDirectoryAtPath:self.directoryPath error:nil];
     NSMutableArray<NSString *> *shown = [NSMutableArray array];
@@ -4849,6 +4891,10 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     picker.delegate = self;
     picker.allowsMultipleSelection = NO;
     [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)downloadTapped {
+    if (self.onOpenDownload) self.onOpenDownload(self.downloadCategory);
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller
@@ -8779,12 +8825,19 @@ static CIContext *NCLRTransitionCIContext(void) {
 @property (nonatomic, assign) NSUInteger transitionGeneration;
 @property (nonatomic, assign) BOOL hasDisplayedPage;
 @property (nonatomic, assign) BOOL transitionInFlight;
+@property (nonatomic, assign) NSInteger pendingDownloadCategory;
+@property (nonatomic, copy) NSDictionary *pendingDownloadRoute;
+- (void)showDownloadCenterForCategory:(NSInteger)category route:(nullable NSDictionary *)route;
 @end
 
 @implementation NCLRRootController
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = NCLRCanvas();
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(resourcesDidChange:)
+                                               name:@"NCLRResourcesDidChange"
+                                             object:nil];
 
     self.sidebar = [[UIView alloc] init];
     self.sidebar.translatesAutoresizingMaskIntoConstraints = NO;
@@ -8848,6 +8901,12 @@ static CIContext *NCLRTransitionCIContext(void) {
                                                  name:NCLRPageTransitionBlurPreferenceChangedNotification
                                                object:nil];
     [self showPage:self.initialPage];
+}
+
+- (void)resourcesDidChange:(NSNotification *)notification {
+    (void)notification;
+    [NCLRStore.shared reloadMods];
+    if (self.page >= 2 && self.page <= 4) [self reloadCurrentPage];
 }
 
 - (void)dealloc {
@@ -8929,6 +8988,12 @@ static CIContext *NCLRTransitionCIContext(void) {
     [self transitionToPage:page forceReload:NO];
 }
 
+- (void)showDownloadCenterForCategory:(NSInteger)category route:(NSDictionary *)route {
+    self.pendingDownloadCategory = category;
+    self.pendingDownloadRoute = route;
+    [self showPage:NCLRDownloadPage];
+}
+
 - (void)reloadCurrentPage {
     [self transitionToPage:self.page forceReload:YES];
 }
@@ -8976,6 +9041,7 @@ static CIContext *NCLRTransitionCIContext(void) {
             NCLRPackController *c = [[NCLRPackController alloc] init];
             c.pageTitle = @"光影包";
             c.pageSubtitle = @"导入和管理本地光影包";
+            c.downloadCategory = 1;
             c.directoryName = @"shaderpacks";
             c.emptyText = @"还没有光影包。点击右上角导入 .zip / .hshader，或直接放入 shaderpacks 文件夹。";
             c.extensions = @[@"zip", @"hshader"];
@@ -8987,6 +9053,7 @@ static CIContext *NCLRTransitionCIContext(void) {
             NCLRPackController *c = [[NCLRPackController alloc] init];
             c.pageTitle = @"资源包";
             c.pageSubtitle = @"导入和管理本地资源包";
+            c.downloadCategory = 2;
             c.directoryName = @"resourcepacks";
             c.emptyText = @"还没有资源包。点击右上角导入 .zip，或直接放入 resourcepacks 文件夹。";
             c.extensions = @[@"zip"];
@@ -8994,8 +9061,20 @@ static CIContext *NCLRTransitionCIContext(void) {
             controller = c;
             break;
         }
-        case 5: controller = [[NCLRTouchPageController alloc] init]; break;
-        case 6: controller = [[NCLRSettingsController alloc] init]; break;
+        case NCLRDownloadPage: {
+            NSString *gameVersion = NCLRStore.shared.selected.gameVersion ?: @"26.3";
+            NCLRDownloadCenterController *download = [[NCLRDownloadCenterController alloc]
+                initWithGameHome:NCLRDocuments()
+                      gameVersion:gameVersion
+                  initialCategory:self.pendingDownloadCategory
+                             route:self.pendingDownloadRoute];
+            controller = download;
+            self.pendingDownloadCategory = 0;
+            self.pendingDownloadRoute = nil;
+            break;
+        }
+        case 6: controller = [[NCLRTouchPageController alloc] init]; break;
+        case 7: controller = [[NCLRSettingsController alloc] init]; break;
         case NCLRAccountPage: controller = [[NCLRAccountController alloc] init]; break;
         default: controller = [[NCLRHomeController alloc] init]; break;
     }
@@ -9034,6 +9113,9 @@ static CIContext *NCLRTransitionCIContext(void) {
             [weakSelf reloadCurrentPage];
         };
         ((NCLRPageController *)controller).onOpenAccount = ^{ [weakSelf showPage:NCLRAccountPage]; };
+        ((NCLRPageController *)controller).onOpenDownload = ^(NSInteger category) {
+            [weakSelf showDownloadCenterForCategory:category route:nil];
+        };
     }
     if (page == NCLRAccountPage) {
         NCLRAccountController *account = (NCLRAccountController *)controller;
@@ -9199,6 +9281,15 @@ static void NCLRWarmUpNetwork(void) {
 }
 
 @implementation NCLRSceneDelegate
+- (void)openCommunityURL:(NSURL *)url {
+    NSDictionary *route = NCLRCommunityLink(url);
+    if (!route) return;
+    UIViewController *root = self.window.rootViewController;
+    if ([root isKindOfClass:NCLRRootController.class]) {
+        [(NCLRRootController *)root showDownloadCenterForCategory:0 route:route];
+    }
+}
+
 - (UIInterfaceOrientationMask)supportedInterfaceOrientationsForWindowScene:(UIWindowScene *)windowScene API_AVAILABLE(ios(27.0)) {
     UIViewController *root = self.window.rootViewController;
     return [root isKindOfClass:NCLRRootController.class] ? root.supportedInterfaceOrientations : UIInterfaceOrientationMaskLandscape;
@@ -9219,11 +9310,20 @@ static void NCLRWarmUpNetwork(void) {
     self.window.rootViewController = [[NCLRRootController alloc] init];
     self.window.windowLevel = UIWindowLevelNormal;
     [self.window makeKeyAndVisible];
+    for (UIOpenURLContext *context in connectionOptions.URLContexts) {
+        [self openCommunityURL:context.URL];
+    }
     [[NCLRHardwareInput shared] start];
     dispatch_async(dispatch_get_main_queue(), ^{
         NCLRWarmUpNetwork();
         [[NCLRLocalNetworkPermission shared] askOnFirstLaunch];
     });
+}
+
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)URLContexts {
+    for (UIOpenURLContext *context in URLContexts) {
+        [self openCommunityURL:context.URL];
+    }
 }
 
 // Returning from the background leaves the session deactivated on some
@@ -9406,6 +9506,17 @@ static void NCLRTextInputEndHook(void) {
 
 - (void)applicationDidEnterBackground:(UIApplication *)application {
     [[NCLRTextInput shared] end];
+}
+
+- (void)application:(UIApplication *)application
+    handleEventsForBackgroundURLSession:(NSString *)identifier
+                      completionHandler:(void (^)(void))completionHandler {
+    if ([identifier isEqualToString:@"dev.zrxmaxlnx.nclr.resource-downloads"]) {
+        [NCLRDownloadCenterController handleBackgroundSessionEvents:identifier
+                                                  completionHandler:completionHandler];
+    } else {
+        completionHandler();
+    }
 }
 
 - (void)audioSessionInterrupted:(NSNotification *)note {
