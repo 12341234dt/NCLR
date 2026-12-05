@@ -1386,6 +1386,11 @@ static BOOL NCLRNeedsTouchBridge(void) {
         return;
     }
     if ([window.rootViewController isKindOfClass:UIAlertController.class]) return;
+    // The launcher has its own UIWindow; only winit's game window
+    // (WinitUIWindow) needs the bridge. Installing it on the launcher window
+    // made "start game" and every toggle/button dead, because the recognizer
+    // cancelled the launcher's taps.
+    if (![NSStringFromClass(window.class) containsString:@"Winit"]) return;
     UIView *game = window.rootViewController.view;
     // The recognizer lives on the window so it sees every touch that hits any
     // subview, including a winit view whose own delivery is broken on 17/18.
