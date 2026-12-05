@@ -11,7 +11,9 @@ HORIZON_DIR="${HORIZON_DIR:-$ROOT/../horizon}"
 PIN="69ab572dbd1bf2f2924a424f791014e09d9d0b50"
 
 ARCHIVE_PARTS="$ROOT/vendor/horizon-69ab572.tar.gz"
+fresh=false
 if [ ! -d "$HORIZON_DIR/crates/horizon-core" ]; then
+    fresh=true
     rm -rf "$HORIZON_DIR"
     mkdir -p "$HORIZON_DIR"
     cat "$ARCHIVE_PARTS".?? | tar -xzf - -C "$HORIZON_DIR"
@@ -103,6 +105,7 @@ touch_patches=(
     ios-input-audit
     ios-controller
     ios-gamepad-touch-visibility
+    ios-yggdrasil
 )
 removed_touch_patches=()
 restore_touch_overlay() {
@@ -114,13 +117,15 @@ restore_touch_overlay() {
 }
 trap restore_touch_overlay EXIT
 
-for ((index = ${#touch_patches[@]} - 1; index >= 0; index--)); do
-    patch_path="$ROOT/patches/${touch_patches[index]}.patch"
-    if apply_horizon_patch --reverse --check "$patch_path" 2>/dev/null; then
-        apply_horizon_patch --reverse "$patch_path"
-        removed_touch_patches[index]=true
-    fi
-done
+if [ "$fresh" = false ]; then
+    for ((index = ${#touch_patches[@]} - 1; index >= 0; index--)); do
+        patch_path="$ROOT/patches/${touch_patches[index]}.patch"
+        if apply_horizon_patch --reverse --check "$patch_path" 2>/dev/null; then
+            apply_horizon_patch --reverse "$patch_path"
+            removed_touch_patches[index]=true
+        fi
+    done
+fi
 
 if apply_horizon_patch --check "$ROOT/patches/ios-all.patch"; then
     apply_horizon_patch "$ROOT/patches/ios-all.patch"

@@ -52,12 +52,15 @@ nclr_compile_ios_sources() {
 
     if nclr_uses_swift_sidebar "$source"; then
         # Library compilation supplies @objc symbols alongside Objective-C main.
-        # Objective-C consumes the hand-written NCLRSidebar.h.
+        local swift_sources=("$ROOT/ios/NCLRSidebar.swift")
+        if grep -Fq '#import "NCLRAccountSheets.h"' "$source"; then
+            swift_sources+=("$ROOT/ios/NCLRAccountSheets.swift")
+        fi
         xcrun --sdk "$SDK_NAME" swiftc \
             -sdk "$SDK" -target "$IOS_TARGET" \
             -swift-version 5 -parse-as-library -module-name NCLRSidebar \
             -O -whole-module-optimization -emit-object \
-            "$ROOT/ios/NCLRSidebar.swift" -o "$objects/NCLRSidebar.o"
+            "${swift_sources[@]}" -o "$objects/NCLRSidebar.o"
         IOS_OBJECTS+=("$objects/NCLRSidebar.o")
         # The Swift driver supplies SDK overlays and runtime compatibility libs.
         IOS_LINKER=(xcrun --sdk "$SDK_NAME" swiftc -sdk "$SDK" -target "$IOS_TARGET")
