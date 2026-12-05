@@ -827,6 +827,65 @@ static BOOL NCLRSystemPointerHidden = NO;
 
 static void NCLRNotePointerAtPixel(CGPoint pixel);
 
+/// The window winit draws into, when the scene has one. winit names its
+/// UIWindow subclass `WinitUIWindow`; the launcher's window is a plain
+/// UIWindow, so the class name is the only reliable way to tell them apart.
+static UIWindow *NCLRGameWindow(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.hidden || window.alpha < 0.01) continue;
+            if ([NSStringFromClass(window.class) containsString:@"Winit"]) return window;
+        }
+    }
+    return nil;
+}
+
+/// A constant pointer offset in points, read once from
+/// `Documents/pointer-offset.txt` ("x,y"). A tablet whose drawable does not
+/// start at the window origin (rounded window chrome, a scaled drawable, a
+/// rotated surface) can dial the residual out without a rebuild.
+static CGPoint NCLRPointerOffset(void) {
+    static CGPoint offset;
+    static BOOL loaded;
+    if (!loaded) {
+        loaded = YES;
+        NSString *text = [NSString stringWithContentsOfFile:
+            [NCLRDocuments() stringByAppendingPathComponent:@"pointer-offset.txt"]
+            encoding:NSUTF8StringEncoding error:nil];
+        NSArray<NSString *> *parts = [text componentsSeparatedByCharactersInSet:
+            [NSCharacterSet characterSetWithCharactersInString:@",; \t\r\n"]];
+        NSMutableArray<NSString *> *values = [NSMutableArray array];
+        for (NSString *part in parts) {
+            if (part.length) [values addObject:part];
+        }
+        if (values.count >= 2) {
+            offset = CGPointMake(values[0].doubleValue, values[1].doubleValue);
+        }
+    }
+    return offset;
+}
+
+/// One line per second while `Documents/pointer-debug.txt` exists: the view the
+/// pointer is measured against, its scale, and the pixel that was sent.
+static void NCLRPointerDebugLog(UIView *surface, CGPoint pixel) {
+    static BOOL enabled;
+    static BOOL checked;
+    static NSTimeInterval last;
+    if (!checked) {
+        checked = YES;
+        enabled = NCLRFlagFile(@"pointer-debug.txt");
+    }
+    if (!enabled) return;
+    NSTimeInterval now = CFAbsoluteTimeGetCurrent();
+    if (now - last < 1.0) return;
+    last = now;
+    NCLRLog(@"pointer: view=%@ bounds=%@ window=%@ scale=%.2f pixel=(%.1f,%.1f)",
+            NSStringFromClass(surface.class), NSStringFromCGRect(surface.bounds),
+            NSStringFromClass(surface.window.class), surface.contentScaleFactor,
+            pixel.x, pixel.y);
+}
+
 @interface NCLRHiddenPointerDelegate : NSObject <UIPointerInteractionDelegate>
 @end
 
@@ -1339,6 +1398,15 @@ static BOOL NCLRNeedsTouchBridge(void) {
 /// cursor.
 - (UIView *)pointerTargetView {
     UIWindow *window = [self keyWindowForPointer];
+    // The launcher owns its own window and can stay key for a moment after the
+    // game window appears (and the game window can lose key to a sheet). While
+    // a world is running the pointer has to be measured against the window that
+    // draws it, or every coordinate is taken against the wrong view and the
+    // cursor sits a constant distance from the system pointer.
+    if (NCLRHardwareGameActive) {
+        UIWindow *game = NCLRGameWindow();
+        if (game) window = game;
+    }
     UIView *view = window.rootViewController.view;
     return view ?: window;
 }
@@ -1841,7 +1909,14 @@ static BOOL NCLRNeedsTouchBridge(void) {
         UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     if (deltaX != 0.0f || deltaY != 0.0f) self.pointerTracked = YES;
     UIScreen *screen = window.screen ?: UIScreen.mainScreen;
-    CGSize size = window ? window.bounds.size : screen.bounds.size;
+    // The drawable is the game view, not the window. winit reports the cursor
+    // in the drawable's pixels, so the virtual cursor has to be clamped and
+    // scaled in that same space; measuring it against the window put the two
+    // pointer paths a view inset apart (window chrome, safe area, a rotated or
+    // scaled surface) and clicks landed beside the visible pointer.
+    UIView *surface = window.rootViewController.view ?: window;
+    CGSize size = surface ? surface.bounds.size
+                          : (window ? window.bounds.size : screen.bounds.size);
     if (size.width < 1.0 || size.height < 1.0) return;
     // The engine's hidden flag flips when a screen opens or a world starts.
     // Ask UIKit for the new lock the moment it changes; asking once per motion
@@ -1849,7 +1924,6 @@ static BOOL NCLRNeedsTouchBridge(void) {
     if ((horizon_ios_pointer_hidden() != 0) != self.lockDesired) {
         [self refreshPointerLock];
     }
-    UIView *surface = window.rootViewController.view;
     CGFloat scale = (surface && surface.contentScaleFactor > 0.0)
         ? surface.contentScaleFactor
         : (screen.scale > 0.0 ? screen.scale : 1.0);
@@ -1900,6 +1974,12 @@ static BOOL NCLRNeedsTouchBridge(void) {
 
 - (void)notePointerAtPixel:(CGPoint)pixel {
     if (!self.mouse || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    UIView *surface = [self pointerTargetView];
+    CGFloat scale = surface.contentScaleFactor > 0 ? surface.contentScaleFactor : 1;
+    CGPoint offset = NCLRPointerOffset();
+    if (offset.x != 0.0 || offset.y != 0.0) {
+        pixel = CGPointMake(pixel.x + offset.x * scale, pixel.y + offset.y * scale);
+    }
     CGPoint previous = self.lastAbsolutePixel;
     BOOL hadPrevious = self.hasAbsolutePixel;
     if (hadPrevious && CGPointEqualToPoint(previous, pixel)) return;
@@ -1909,8 +1989,7 @@ static BOOL NCLRNeedsTouchBridge(void) {
     self.lastAbsoluteTime = CFAbsoluteTimeGetCurrent();
     self.lastAbsoluteMoveTime = self.lastAbsoluteTime;
     NCLRPointerPixel = pixel;
-    UIView *surface = [self pointerTargetView];
-    CGFloat scale = surface.contentScaleFactor > 0 ? surface.contentScaleFactor : 1;
+    NCLRPointerDebugLog(surface, pixel);
     self.pointerDot.center = [surface convertPoint:CGPointMake(pixel.x / scale, pixel.y / scale)
                                             toView:self.pointerDot.superview];
     if (!NCLRHardwareGameActive) return;
