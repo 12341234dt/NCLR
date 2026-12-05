@@ -28,7 +28,7 @@ apply_horizon_patch() {
 rm -rf "$HORIZON_DIR/crates/horizon-ios"
 cp -R "$ROOT/port/horizon-ios" "$HORIZON_DIR/crates/horizon-ios"
 
-for crate in horizon-voice hzr-pack hzr-fetch hzr-device hzr-download hzr-bytecode hzr-export \
+for crate in horizon-voice opus-pure hzr-pack hzr-fetch hzr-device hzr-download hzr-bytecode hzr-export \
     hzr-export-behaviour hzr-export-blocks hzr-export-commands hzr-export-creative \
     hzr-export-entity hzr-export-gameplay hzr-export-items hzr-export-mob \
     hzr-export-models hzr-export-registries hzr-export-render hzr-export-shapes \
