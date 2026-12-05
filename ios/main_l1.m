@@ -1588,7 +1588,13 @@ static BOOL NCLRNeedsTouchBridge(void) {
     // Some devices deliver clicks before either absolute hover or relative
     // motion. Keep the system pointer until our own dot has a real position.
     NCLRSystemPointerHidden = self.mouse != nil && self.pointerTracked;
-    BOOL pointerAPI = UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPad;
+    // iPad has the pointer APIs by default. On iPhone they are off unless the
+    // tester drops pointer-api-on-iphone.txt: enabling them feeds the engine's
+    // own cursor dot with the mouse's absolute position (so the dot follows the
+    // mouse and its clicks land on it) and lets the shell hide the system
+    // pointer, which is the "dot replaces the system mouse" design.
+    BOOL pointerAPI = UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPad ||
+        NCLRFlagFile(@"pointer-api-on-iphone.txt");
     if (!self.mouse || !pointerAPI) {
         if (!self.mouse) [self.pointerDot removeFromSuperview];
         if (self.pointerHover) {
