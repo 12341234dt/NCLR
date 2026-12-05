@@ -1094,7 +1094,10 @@ static void NCLRVirtualMouseLog(NSString *format, ...) {
 /// touches at all, so the recognizer is mounted on the touch bridge's overlay
 /// window when that exists.
 @class NCLRKeymap;
-@interface NCLRKeymap (NCLRVirtualMouseLook)
+/// NCLRKeymap is declared later in this file; these selectors exist on it.
+/// Declaring them on NSObject lets the virtual mouse call them here without
+/// moving the class or the implementation.
+@interface NSObject (NCLRVirtualMouseKeymap)
 + (instancetype)shared;
 - (BOOL)touchesControlAtPoint:(CGPoint)point inSize:(CGSize)size;
 @end
@@ -2239,7 +2242,7 @@ static void NCLRWriteModSwitch(NSString *identifier, BOOL enabled, BOOL remove) 
     if (pan.state == UIGestureRecognizerStateBegan) {
         // A drag from the joystick or a button belongs to that control: leave
         // the camera alone, or every forward push would also turn the view.
-        BOOL control = [NCLRKeymap.shared touchesControlAtPoint:point inSize:size];
+        BOOL control = [[NCLRKeymap shared] touchesControlAtPoint:point inSize:size];
         self.cameraDrag = !control;
         horizon_ios_set_virtual_mouse(self.cameraDrag ? 1 : 0);
         NCLRVirtualMouseLog(@"drag began control=%d camera=%d at %.0f,%.0f",
