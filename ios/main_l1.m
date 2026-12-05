@@ -1105,6 +1105,10 @@ static BOOL NCLRNeedsTouchBridge(void) {
 @property (nonatomic, strong) NCLRTouchForwarder *touchForwarder;
 @property (nonatomic, weak) UIWindow *touchForwarderWindow;
 @property (nonatomic, assign) BOOL touchBridgeLogged;
+/// The transparent overlay window the bridge lives on, one level above the
+/// game window: on iOS 17/18 even a window-level recognizer on the game window
+/// itself receives no touches.
+@property (nonatomic, strong) UIWindow *touchOverlayWindow;
 + (instancetype)shared;
 - (void)start;
 - (void)stop;
@@ -1123,6 +1127,7 @@ static BOOL NCLRNeedsTouchBridge(void) {
 - (void)ensureTouchBridge;
 - (void)ensureTouchBridgeOnWindow:(UIWindow *)window;
 - (void)removeTouchBridge;
+- (void)setTouchOverlayEnabled:(BOOL)enabled;
 - (UIWindow *)keyWindowForPointer;
 @end
 
@@ -1369,6 +1374,17 @@ static BOOL NCLRNeedsTouchBridge(void) {
         self.touchForwarder = nil;
     }
     self.touchForwarderWindow = nil;
+    if (self.touchOverlayWindow) {
+        self.touchOverlayWindow.hidden = YES;
+    }
+}
+
+- (void)setTouchOverlayEnabled:(BOOL)enabled {
+    if (self.touchOverlayWindow) {
+        // Only visible while the bridge is actually installed; a bare overlay
+        // would swallow every tap.
+        self.touchOverlayWindow.hidden = !enabled || self.touchForwarder == nil;
+    }
 }
 
 /// Installs the bridge on one window: both the key-window notification (with
@@ -1392,9 +1408,22 @@ static BOOL NCLRNeedsTouchBridge(void) {
     // cancelled the launcher's taps.
     if (![NSStringFromClass(window.class) containsString:@"Winit"]) return;
     UIView *game = window.rootViewController.view;
-    // The recognizer lives on the window so it sees every touch that hits any
-    // subview, including a winit view whose own delivery is broken on 17/18.
-    // Coordinates still come from the game view when it can be found.
+    // The recognizer lives on a transparent overlay window the shell owns,
+    // one level above the game window. On iOS 17/18 even a window-level
+    // recognizer on the game window itself receives no touches (the dead
+    // screen), while a plain UIKit window in the same scene does. Coordinates
+    // still come from the game view when it can be found.
+    UIWindow *overlay = self.touchOverlayWindow;
+    if (!overlay || overlay.windowScene != window.windowScene) {
+        overlay = [[UIWindow alloc] initWithWindowScene:window.windowScene];
+        overlay.windowLevel = UIWindowLevelNormal + 1;
+        overlay.backgroundColor = UIColor.clearColor;
+        UIViewController *root = [[UIViewController alloc] init];
+        root.view.backgroundColor = UIColor.clearColor;
+        overlay.rootViewController = root;
+        overlay.hidden = NO;
+        self.touchOverlayWindow = overlay;
+    }
     window.userInteractionEnabled = YES;
     if (game) {
         game.userInteractionEnabled = YES;
@@ -1405,14 +1434,15 @@ static BOOL NCLRNeedsTouchBridge(void) {
         NCLRLog(@"touch bridge: made the game window key");
     }
     if (self.touchForwarder && self.touchForwarderWindow == window &&
-        self.touchForwarder.view == window) {
-        self.touchForwarder.gameView = game ?: window;
+        self.touchForwarder.view == overlay) {
+        self.touchForwarder.gameView = game ?: overlay;
         return;
     }
     [self removeTouchBridge];
+    self.touchOverlayWindow.hidden = NO;
     NCLRTouchForwarder *forwarder =
         [[NCLRTouchForwarder alloc] initWithTarget:nil action:nil];
-    forwarder.gameView = game ?: window;
+    forwarder.gameView = game ?: overlay;
     forwarder.cancelsTouchesInView = YES;
     // Delay the view's own copy until this recognizer fails, and it never
     // fails: it enters Began on the first touch. Without the delay the winit
@@ -1421,14 +1451,14 @@ static BOOL NCLRNeedsTouchBridge(void) {
     forwarder.delaysTouchesBegan = YES;
     forwarder.delaysTouchesEnded = NO;
     forwarder.delegate = forwarder;
-    [window addGestureRecognizer:forwarder];
+    [overlay addGestureRecognizer:forwarder];
     self.touchForwarder = forwarder;
     self.touchForwarderWindow = window;
     if (!self.touchBridgeLogged) {
         self.touchBridgeLogged = YES;
-        NCLRLog(@"touch bridge: iOS %ld target=%@ viewClass=%@ key=%d",
+        NCLRLog(@"touch bridge: iOS %ld target=%@(overlay) viewClass=%@ key=%d",
                 (long)NSProcessInfo.processInfo.operatingSystemVersion.majorVersion,
-                NSStringFromClass(window.class),
+                NSStringFromClass(overlay.class),
                 game ? NSStringFromClass(game.class) : @"none",
                 window.isKeyWindow);
     }
@@ -8704,11 +8734,19 @@ static UIWindow *NCLRIMEKeyWindow(void) {
 @end
 
 static void NCLRTextInputBeginHook(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{ [[NCLRTextInput shared] begin]; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NCLRTextInput shared] begin];
+        // The keyboard's text view must get its own taps: drop the touch
+        // overlay while the IME is up, restore it when the IME closes.
+        [NCLRHardwareInput.shared setTouchOverlayEnabled:NO];
+    });
 }
 
 static void NCLRTextInputEndHook(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{ [[NCLRTextInput shared] end]; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NCLRTextInput shared] end];
+        [NCLRHardwareInput.shared setTouchOverlayEnabled:YES];
+    });
 }
 
 @implementation NCLRAppDelegate
