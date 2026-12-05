@@ -788,7 +788,9 @@ void nclr_voice_mic_stop(void) {
         NCLRVoiceMicCount = 0;
         free(ring);
     }
-    if (NCLRGameAudioActive) NCLRConfigureAudioSessionForMixing();
+    // Deliberately leaves AVAudioSession alone: `key.voice` only stops the in-game
+    // microphone. Switching the session category here re-routes the game's own sound
+    // (and reads to the player as "the system voice was turned off").
 }
 
 static char NCLRCrashLogPath[PATH_MAX];
