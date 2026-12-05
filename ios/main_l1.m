@@ -815,6 +815,9 @@ static BOOL NCLRMouseInvertX = NO;
 static BOOL NCLRMouseInvertY = NO;
 static BOOL NCLRMouseSwapAxes = NO;
 static CGFloat NCLRMouseSensitivity = 1.5;
+/// The on-screen virtual mouse (L/R buttons + drag-to-look) replaces the touch
+/// controls; L10.49's mode, carried onto this branch.
+static BOOL NCLRVirtualMouseMode = NO;
 
 /// A window that resigned key stops the engine's mouse-look events until it
 /// becomes key again. iOS can leave the game window resigned with nothing
@@ -1069,6 +1072,163 @@ static BOOL NCLRNeedsTouchBridge(void) {
 }
 @end
 
+static UIWindow *NCLRVirtualMouseGameWindow(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.hidden || window.alpha < 0.01) continue;
+            if ([NSStringFromClass(window.class) containsString:@"Winit"]) return window;
+        }
+    }
+    return nil;
+}
+
+/// The on-screen virtual mouse from L10.49: L/R buttons and drag-to-look on a
+/// pad that lives on its own transparent window above the game. On iOS 17/18
+/// the game window itself receives no touches, so the pad must not live there;
+/// a plain UIKit window does receive them.
+@interface NCLRVirtualMouse : NSObject
+@property (nonatomic, strong) UIWindow *window;
+@property (nonatomic, strong) UIView *overlay;
+@property (nonatomic, strong) NSTimer *attachTimer;
+@property (nonatomic, strong) UIButton *left;
+@property (nonatomic, strong) UIButton *right;
+@property (nonatomic, assign) CGPoint cursor;
+@property (nonatomic, assign) CGSize bounds;
++ (instancetype)shared;
+- (void)start;
+- (void)stop;
+- (void)setEnabled:(BOOL)enabled;
+@end
+
+@implementation NCLRVirtualMouse
+
++ (instancetype)shared {
+    static NCLRVirtualMouse *mouse;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ mouse = [[NCLRVirtualMouse alloc] init]; });
+    return mouse;
+}
+
+- (void)start {
+    if (!NCLRVirtualMouseMode) return;
+    self.attachTimer = [NSTimer timerWithTimeInterval:0.5
+                                               target:self
+                                             selector:@selector(attach)
+                                             userInfo:nil
+                                              repeats:YES];
+    [NSRunLoop.mainRunLoop addTimer:self.attachTimer forMode:NSRunLoopCommonModes];
+    [self attach];
+}
+
+- (void)stop {
+    [self.attachTimer invalidate];
+    self.attachTimer = nil;
+    [self.overlay removeFromSuperview];
+    self.overlay = nil;
+    self.window.hidden = YES;
+    self.window = nil;
+}
+
+- (void)setEnabled:(BOOL)enabled {
+    // The keyboard's text view must get its own taps while the IME is up.
+    if (self.window) self.window.hidden = !enabled;
+}
+
+- (void)attach {
+    if (!NCLRVirtualMouseMode) return;
+    UIWindow *gameWindow = NCLRVirtualMouseGameWindow();
+    if (!gameWindow) return;
+    UIWindow *window = self.window;
+    if (!window || window.windowScene != gameWindow.windowScene) {
+        window = [[UIWindow alloc] initWithWindowScene:gameWindow.windowScene];
+        window.windowLevel = UIWindowLevelNormal + 2;
+        window.backgroundColor = UIColor.clearColor;
+        UIViewController *root = [[UIViewController alloc] init];
+        root.view.backgroundColor = UIColor.clearColor;
+        window.rootViewController = root;
+        window.hidden = NO;
+        self.window = window;
+        self.overlay = nil;
+    }
+    UIView *host = window.rootViewController.view;
+    CGRect bounds = host.bounds;
+    if (bounds.size.width < 1.0 || bounds.size.height < 1.0) return;
+    if (self.overlay.superview == host) return;
+    [self.overlay removeFromSuperview];
+    self.bounds = bounds.size;
+    self.cursor = CGPointMake(bounds.size.width * 0.5, bounds.size.height * 0.5);
+    UIView *pad = [[UIView alloc] initWithFrame:bounds];
+    pad.backgroundColor = UIColor.clearColor;
+    pad.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    UIPanGestureRecognizer *pan =
+        [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panned:)];
+    pan.maximumNumberOfTouches = 1;
+    [pad addGestureRecognizer:pan];
+    CGFloat size = 62.0;
+    CGFloat inset = 26.0;
+    self.left = [self button:@"L" tag:0];
+    self.left.frame = CGRectMake(bounds.size.width - inset - size * 2.0 - 12.0,
+                                 bounds.size.height - inset - size, size, size);
+    self.right = [self button:@"R" tag:1];
+    self.right.frame = CGRectMake(bounds.size.width - inset - size,
+                                  bounds.size.height - inset - size, size, size);
+    [pad addSubview:self.left];
+    [pad addSubview:self.right];
+    [host addSubview:pad];
+    self.overlay = pad;
+    NCLRLog(@"virtual mouse: host %@ %.0fx%.0f", NSStringFromClass(host.class),
+            bounds.size.width, bounds.size.height);
+    [self flushDeltaX:0.0 deltaY:0.0];
+}
+
+- (UIButton *)button:(NSString *)title tag:(NSInteger)tag {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    [button setTitle:title forState:UIControlStateNormal];
+    [button setTitleColor:NCLRColor(0.95, 0.95, 0.95, 1.0) forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont monospacedSystemFontOfSize:18.0 weight:UIFontWeightBold];
+    button.backgroundColor = NCLRColor(0.10, 0.10, 0.10, 0.55);
+    button.layer.cornerRadius = 31.0;
+    button.layer.borderWidth = 1.5;
+    button.layer.borderColor = NCLRColor(1.0, 1.0, 1.0, 0.45).CGColor;
+    button.tag = tag;
+    [button addTarget:self action:@selector(press:) forControlEvents:UIControlEventTouchDown];
+    [button addTarget:self action:@selector(release:)
+     forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside |
+                      UIControlEventTouchCancel];
+    return button;
+}
+
+- (void)panned:(UIPanGestureRecognizer *)pan {
+    UIView *view = pan.view;
+    CGPoint translation = [pan translationInView:view];
+    [pan setTranslation:CGPointZero inView:view];
+    CGFloat scale = view.contentScaleFactor > 0.0 ? view.contentScaleFactor : 1.0;
+    self.cursor = CGPointMake(MAX(0.0, MIN(self.bounds.width, self.cursor.x + translation.x)),
+                              MAX(0.0, MIN(self.bounds.height, self.cursor.y + translation.y)));
+    // The cursor itself moves one point per point (so it stays under the
+    // finger); the look it turns follows the mouse sensitivity setting.
+    [self flushDeltaX:translation.x * scale * NCLRMouseSensitivity
+               deltaY:translation.y * scale * NCLRMouseSensitivity];
+}
+
+- (void)flushDeltaX:(CGFloat)dx deltaY:(CGFloat)dy {
+    UIView *view = self.overlay;
+    CGFloat scale = view ? (view.contentScaleFactor > 0.0 ? view.contentScaleFactor : 1.0) : 1.0;
+    CGPoint pixel = CGPointMake(self.cursor.x * scale, (self.bounds.height - self.cursor.y) * scale);
+    horizon_ios_hardware_mouse_motion(dx, -dy, pixel.x, pixel.y);
+}
+
+- (void)press:(UIButton *)sender {
+    [self flushDeltaX:0.0 deltaY:0.0];
+    horizon_ios_hardware_mouse_button(sender.tag == 0 ? 0 : 1, 1);
+}
+
+- (void)release:(UIButton *)sender {
+    horizon_ios_hardware_mouse_button(sender.tag == 0 ? 0 : 1, 0);
+}
+@end
+
 @interface NCLRHardwareInput : NSObject
 @property (nonatomic, strong) GCKeyboard *keyboard;
 @property (nonatomic, strong) GCMouse *mouse;
@@ -1197,6 +1357,7 @@ static BOOL NCLRNeedsTouchBridge(void) {
                                               repeats:YES];
     [NSRunLoop.mainRunLoop addTimer:self.buttonWatch forMode:NSRunLoopCommonModes];
     [self refreshDevices];
+    [NCLRVirtualMouse.shared start];
 }
 
 - (void)stop {
@@ -1209,6 +1370,7 @@ static BOOL NCLRNeedsTouchBridge(void) {
     [NSNotificationCenter.defaultCenter removeObserver:self];
     NCLRSystemPointerHidden = NO;
     [self removeTouchBridge];
+    [NCLRVirtualMouse.shared stop];
     [self.pointerDot removeFromSuperview];
     self.pointerDot = nil;
     NCLRPointerLockWanted = NO;
@@ -1304,7 +1466,8 @@ static BOOL NCLRNeedsTouchBridge(void) {
     horizon_ios_set_gamepad_attached(self.gamepad != nil);
     BOOL hasKeyboard = self.keyboard != nil;
     BOOL hasMouse = self.mouse != nil;
-    horizon_ios_set_hardware_input((hasKeyboard || hasMouse) ? 1 : 0, hasMouse ? 1 : 0);
+    horizon_ios_set_hardware_input((hasKeyboard || hasMouse || NCLRVirtualMouseMode) ? 1 : 0,
+                                   (hasMouse || NCLRVirtualMouseMode) ? 1 : 0);
     [self refreshPointerLock];
     [self syncSystemPointerHidden];
     [self reconcileButtons];
@@ -2124,6 +2287,7 @@ static NSString *NCLRActiveTouchController(void) {
 @property (nonatomic, assign) BOOL mouseInvertY;
 @property (nonatomic, assign) BOOL mouseSwapAxes;
 @property (nonatomic, assign) CGFloat mouseSensitivity;
+@property (nonatomic, assign) BOOL virtualMouse;
 + (instancetype)shared;
 - (void)save;
 @end
@@ -2143,7 +2307,9 @@ static NSString *NCLRActiveTouchController(void) {
         preferences.mouseInvertX = NCLRInputFlag(json, @"mouseInvertX");
         preferences.mouseInvertY = NCLRInputFlag(json, @"mouseInvertY");
         preferences.mouseSwapAxes = NCLRInputFlag(json, @"mouseSwapAxes");
-        preferences.mouseSensitivity = NCLRInputSensitivity(json, @"mouseSensitivity", 1.5, 0.5, 5.0);
+        preferences.mouseSensitivity = NCLRInputSensitivity(json, @"mouseSensitivity", 1.5, 0.5, 10.0);
+        preferences.virtualMouse = NCLRInputFlag(json, @"virtualMouse") ||
+            NCLRFlagFile(@"virtual-mouse.txt");
         [preferences updateMouseMirrors];
         if (!stored) [preferences save];
     });
@@ -2155,6 +2321,7 @@ static NSString *NCLRActiveTouchController(void) {
     NCLRMouseInvertY = self.mouseInvertY;
     NCLRMouseSwapAxes = self.mouseSwapAxes;
     NCLRMouseSensitivity = self.mouseSensitivity;
+    NCLRVirtualMouseMode = self.virtualMouse;
 }
 
 - (void)save {
@@ -2168,6 +2335,7 @@ static NSString *NCLRActiveTouchController(void) {
         @"mouseInvertY": @(self.mouseInvertY),
         @"mouseSwapAxes": @(self.mouseSwapAxes),
         @"mouseSensitivity": @(self.mouseSensitivity),
+        @"virtualMouse": @(self.virtualMouse),
     } forKey:NCLRHardwareInputPreference];
 }
 @end
@@ -5595,7 +5763,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     hint.numberOfLines = 0;
     self.mouseSensitivitySlider = [[UISlider alloc] init];
     self.mouseSensitivitySlider.minimumValue = 0.5;
-    self.mouseSensitivitySlider.maximumValue = 5.0;
+    self.mouseSensitivitySlider.maximumValue = 10.0;
     self.mouseSensitivitySlider.value = NCLRInputPreferences.shared.mouseSensitivity;
     self.mouseSensitivitySlider.minimumTrackTintColor = NCLRAccent();
     self.mouseSensitivitySlider.accessibilityLabel = @"鼠标灵敏度";
@@ -8739,6 +8907,7 @@ static void NCLRTextInputBeginHook(void) {
         // The keyboard's text view must get its own taps: drop the touch
         // overlay while the IME is up, restore it when the IME closes.
         [NCLRHardwareInput.shared setTouchOverlayEnabled:NO];
+        [NCLRVirtualMouse.shared setEnabled:NO];
     });
 }
 
@@ -8746,6 +8915,7 @@ static void NCLRTextInputEndHook(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [[NCLRTextInput shared] end];
         [NCLRHardwareInput.shared setTouchOverlayEnabled:YES];
+        [NCLRVirtualMouse.shared setEnabled:YES];
     });
 }
 
