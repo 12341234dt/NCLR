@@ -1093,14 +1093,9 @@ static void NCLRVirtualMouseLog(NSString *format, ...) {
 /// so the view turns exactly once. On iOS 17/18 the game window receives no
 /// touches at all, so the recognizer is mounted on the touch bridge's overlay
 /// window when that exists.
-@class NCLRKeymap;
-/// NCLRKeymap is declared later in this file; these selectors exist on it.
-/// Declaring them on NSObject lets the virtual mouse call them here without
-/// moving the class or the implementation.
-@interface NSObject (NCLRVirtualMouseKeymap)
-+ (instancetype)shared;
-- (BOOL)touchesControlAtPoint:(CGPoint)point inSize:(CGSize)size;
-@end
+/// NCLRKeymap is declared later in this file; the drag looks it up through
+/// this helper, defined after the keymap's interface.
+static BOOL NCLRTouchPointOnControl(CGPoint point, CGSize size);
 @interface NCLRVirtualMouse : NSObject <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) NSTimer *attachTimer;
 @property (nonatomic, weak) UIWindow *hostWindow;
@@ -2242,7 +2237,7 @@ static void NCLRWriteModSwitch(NSString *identifier, BOOL enabled, BOOL remove) 
     if (pan.state == UIGestureRecognizerStateBegan) {
         // A drag from the joystick or a button belongs to that control: leave
         // the camera alone, or every forward push would also turn the view.
-        BOOL control = [[NCLRKeymap shared] touchesControlAtPoint:point inSize:size];
+        BOOL control = NCLRTouchPointOnControl(point, size);
         self.cameraDrag = !control;
         horizon_ios_set_virtual_mouse(self.cameraDrag ? 1 : 0);
         NCLRVirtualMouseLog(@"drag began control=%d camera=%d at %.0f,%.0f",
@@ -2469,6 +2464,10 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
 - (BOOL)isMenuCanvasKey:(NSString *)key;
 - (void)resetLayout;
 @end
+
+static BOOL NCLRTouchPointOnControl(CGPoint point, CGSize size) {
+    return [[NCLRKeymap shared] touchesControlAtPoint:point inSize:size];
+}
 
 @implementation NCLRKeymap
 + (instancetype)shared {
