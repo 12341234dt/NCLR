@@ -1093,6 +1093,11 @@ static void NCLRVirtualMouseLog(NSString *format, ...) {
 /// so the view turns exactly once. On iOS 17/18 the game window receives no
 /// touches at all, so the recognizer is mounted on the touch bridge's overlay
 /// window when that exists.
+@class NCLRKeymap;
+@interface NCLRKeymap (NCLRVirtualMouseLook)
++ (instancetype)shared;
+- (BOOL)touchesControlAtPoint:(CGPoint)point inSize:(CGSize)size;
+@end
 @interface NCLRVirtualMouse : NSObject <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) NSTimer *attachTimer;
 @property (nonatomic, weak) UIWindow *hostWindow;
