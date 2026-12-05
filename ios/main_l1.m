@@ -518,6 +518,10 @@ static void NCLRConfigureAudioSessionForVoiceIdle(void) {
 
 #pragma mark - Voice group panel
 
+// Declared here: the sheets below present through it, but it is defined further down.
+static UIViewController *NCLRRootViewController(void);
+
+
 // The touch panel for SVC groups. It never calls the engine: it writes one command
 // line into Documents/config/nclrvoice-cmd.txt, which game/voice reads once a tick
 // (horizon-voice/src/command.rs). That keeps the app and the engine independent.
@@ -538,12 +542,12 @@ static UIViewController *NCLRVoicePanelController(void) {
 
 static void NCLRVoiceAskCreate(void) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"建组"
-        message:@"组名必填，密码可空" preferredStyle:UIAlertControllerStyleAlert];
+        message:@"给这个语音组起个名字" preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.placeholder = @"组名";
     }];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = @"密码（可空）";
+        field.placeholder = @"密码（可留空）";
         field.secureTextEntry = YES;
     }];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -554,17 +558,18 @@ static void NCLRVoiceAskCreate(void) {
             if (name.length == 0) return;
             NCLRVoiceQueue([NSString stringWithFormat:@"create %@|%@", name, password]);
         }]];
-    [NCLRVoicePanelController() presentViewController:alert animated:YES completion:nil];
+    UIViewController *presenter = NCLRRootViewController();
+    if (presenter != nil) [presenter presentViewController:alert animated:YES completion:nil];
 }
 
 static void NCLRVoiceAskJoin(void) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"加入组"
-        message:@"输入服务端列出的组名" preferredStyle:UIAlertControllerStyleAlert];
+        message:@"输入服务器列出的组名与密码" preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.placeholder = @"组名";
     }];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = @"密码（可空）";
+        field.placeholder = @"密码（可留空）";
         field.secureTextEntry = YES;
     }];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -575,12 +580,14 @@ static void NCLRVoiceAskJoin(void) {
             if (name.length == 0) return;
             NCLRVoiceQueue([NSString stringWithFormat:@"join %@|%@", name, password]);
         }]];
-    [NCLRVoicePanelController() presentViewController:alert animated:YES completion:nil];
+    UIViewController *presenter = NCLRRootViewController();
+    if (presenter != nil) [presenter presentViewController:alert animated:YES completion:nil];
 }
 
 static void NCLRVoiceMenu(void) {
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"语音聊天"
-        message:@"同组的人不受距离限制；B 键也可以开关语音" preferredStyle:UIAlertControllerStyleActionSheet];
+        message:@"同组的人不受距离限制；轻点麦克风图标也可开关语音"
+        preferredStyle:UIAlertControllerStyleActionSheet];
     [sheet addAction:[UIAlertAction actionWithTitle:@"语音开关" style:UIAlertActionStyleDefault
         handler:^(UIAlertAction *action) { NCLRVoiceQueue(@"toggle"); }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"建组" style:UIAlertActionStyleDefault
@@ -590,10 +597,26 @@ static void NCLRVoiceMenu(void) {
     [sheet addAction:[UIAlertAction actionWithTitle:@"离开" style:UIAlertActionStyleDestructive
         handler:^(UIAlertAction *action) { NCLRVoiceQueue(@"leave"); }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    UIViewController *controller = NCLRVoicePanelController();
+    UIViewController *controller = NCLRRootViewController();
+    if (controller == nil) return;
+    // A sheet needs an anchor; aim at the middle of whatever we present from.
     sheet.popoverPresentationController.sourceView = controller.view;
-    sheet.popoverPresentationController.sourceRect = controller.view.bounds;
+    sheet.popoverPresentationController.sourceRect = CGRectMake(
+        CGRectGetMidX(controller.view.bounds), CGRectGetMidY(controller.view.bounds), 1.0, 1.0);
     [controller presentViewController:sheet animated:YES completion:nil];
+}
+
+static UIViewController *NCLRRootViewController(void) {
+    for (UIWindow *window in UIApplication.sharedApplication.windows) {
+        if (window.windowLevel != UIWindowLevelNormal) continue;
+        UIViewController *controller = window.rootViewController;
+        if (controller == nil) continue;
+        while (controller.presentedViewController != nil) {
+            controller = controller.presentedViewController;
+        }
+        return controller;
+    }
+    return UIApplication.sharedApplication.keyWindow.rootViewController;
 }
 
 // The overlay must not swallow gameplay touches: only its own controls take them.
@@ -685,10 +708,13 @@ static void NCLRVoicePanelShowOnMain(BOOL show) {
         hold.minimumPressDuration = 0.5;
         [button addGestureRecognizer:hold];
         [controller.view addSubview:button];
-        // Bottom-left, clear of the home indicator.
+        // Bottom-left, clear of the home indicator. The window itself is only as large as
+        // the button: a full-screen transparent window swallows the game's touches.
         CGRect bounds = scene.coordinateSpace.bounds;
-        button.frame = CGRectMake(CGRectGetMinX(bounds) + 18.0,
-                                  CGRectGetMaxY(bounds) - 96.0, 58.0, 58.0);
+        const CGFloat size = 58.0;
+        window.frame = CGRectMake(CGRectGetMinX(bounds) + 18.0,
+                                  CGRectGetMaxY(bounds) - 96.0, size, size);
+        button.frame = CGRectMake(0.0, 0.0, size, size);
         window.rootViewController = controller;
         NCLRVoicePanelButton = button;
         NCLRVoicePanelWindow = window;
