@@ -40,7 +40,7 @@ index 7b7a557..ea1e8dd 100644
  horizon-engine-slots = { path = "../horizon-engine-slots" }
  horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 55bd735..229ccdf 100644
+index 55bd735..5698532 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -111,6 +111,7 @@ pub mod points {
@@ -91,8 +91,8 @@ index 55bd735..229ccdf 100644
 +    voice_mic_failures: u32,
 +    /// Ticks waited since the last `mic::start` attempt.
 +    voice_mic_wait: u32,
-+    /// Voice chat is on (`key.voice` toggles it).
-+    voice_enabled: bool,
++    /// Whether the microphone audio is actually sent (mute keeps capture alive).
++    voice_transmit: bool,
 +    /// Smoothed microseconds `tick_voice` costs per tick.
 +    voice_tick_us: u32,
 +    /// Smoothed milliseconds between ticks (50 = healthy 20 tps).
@@ -137,7 +137,7 @@ index 55bd735..229ccdf 100644
 +            voice_mic_gain: 1.0,
 +            voice_mic_failures: 0,
 +            voice_mic_wait: 100,
-+            voice_enabled: true,
++            voice_transmit: true,
 +            voice_tick_us: 0,
 +            voice_tick_ms: 0,
 +            voice_last_tick: None,
@@ -189,10 +189,10 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..bd58679
+index 0000000..8b801dc
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
-@@ -0,0 +1,470 @@
+@@ -0,0 +1,467 @@
 +//! Simple Voice Chat client (game/voice): control-plane handshake, the UDP audio
 +//! link, playback through the engine's own mixer, microphone capture, and the
 +//! touch panel's group commands.
@@ -209,7 +209,7 @@ index 0000000..bd58679
 +const MOD_ID: &str = "nclrvoice";
 +
 +/// 状态文件里的构建标识，用于确认手机上跑的是哪一版。
-+const BUILD: &str = "svc20";
++const BUILD: &str = "svc21";
 +
 +impl super::Game<'_> {
 +    /// Once per tick: handshake, link, both audio directions, panel commands.
@@ -304,17 +304,11 @@ index 0000000..bd58679
 +    /// `key.voice` (B by default): microphone and incoming voice, on or off. Muting stops
 +    /// capture at once so a live microphone cannot keep sending, and drops what arrives.
 +    pub(super) fn toggle_voice(&mut self) {
-+        self.voice_enabled = !self.voice_enabled;
-+        if self.voice_enabled {
-+            horizon_voice::mic::audio_session(true);
-+        }
-+        if !self.voice_enabled {
-+            self.voice_mic_wait = 100;
-+            self.voice_mic_failures = 0;
-+            if self.voice_mic_live {
-+                horizon_voice::mic::stop();
-+                self.voice_mic_live = false;
-+            }
++        // Mute only stops what we send. The microphone itself stays open on purpose: the
++        // player asked for the system's in-use indicator to stay lit, and restarting
++        // AVAudioEngine on every toggle is what used to stall the game.
++        self.voice_transmit = !self.voice_transmit;
++        if !self.voice_transmit {
 +            self.voice_mic_pending.clear();
 +        }
 +        self.write_status();
@@ -406,7 +400,7 @@ index 0000000..bd58679
 +    /// Real-time voice needs 50 frames a second (20 ms each) while the game ticks 20 times,
 +    /// so each tick drains up to four frames; reading one would send 40% of the audio.
 +    fn pump_mic(&mut self) {
-+        if self.voice_link.is_none() || !self.voice_enabled {
++        if self.voice_link.is_none() {
 +            return;
 +        }
 +        // Local test only: a 440 Hz tone instead of a microphone.
@@ -456,6 +450,12 @@ index 0000000..bd58679
 +        if self.voice_mic_pending.len() > backlog {
 +            let excess = self.voice_mic_pending.len() - backlog;
 +            self.voice_mic_pending.drain(..excess);
++        }
++        // Muted: keep draining the capture ring so unmuting does not replay old audio,
++        // but do not spend a single encode on it.
++        if !self.voice_transmit {
++            self.voice_mic_pending.clear();
++            return;
 +        }
 +        // 60 ms frames: at 20 ticks a second one encode per tick is already more audio
 +        // than real time, so the encoder never runs twice in one tick.
@@ -524,9 +524,6 @@ index 0000000..bd58679
 +
 +    fn play_voice(&mut self, sound: horizon_voice::packet::Sound) {
 +        self.voice_sounds_received = self.voice_sounds_received.wrapping_add(1);
-+        if !self.voice_enabled {
-+            return;
-+        }
 +
 +        // Every speaker is a separate Opus stream: one decoder shared between them feeds
 +        // unrelated packets into the same predictor state, which is heard as a buzz.
@@ -653,7 +650,7 @@ index 0000000..bd58679
 +            self.voice_sounds_received,
 +            self.voice_push_ok,
 +            self.voice_mic_peak,
-+            self.voice_enabled,
++            self.voice_transmit,
 +            self.voice_tick_us,
 +            self.voice_tick_ms,
 +            self.voice_encode_us,
