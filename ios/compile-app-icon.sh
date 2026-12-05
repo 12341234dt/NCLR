@@ -77,7 +77,7 @@ for png in sorted(src.glob("AppIcon*.png")):
     match = pattern.match(png.name)
     if not match:
         continue
-    base, scale, ipad = match.group(1), match.group(2) or "@1x", match.group(3) or ""
+    base, scale, ipad = match.group(1), (match.group(2) or "@1x").lstrip("@"), match.group(3) or ""
     if base == "1024":
         entry = {"size": "1024x1024", "idiom": "ios-marketing",
                  "filename": png.name, "scale": "1x"}
