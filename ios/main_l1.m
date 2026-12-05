@@ -516,254 +516,15 @@ static void NCLRConfigureAudioSessionForVoiceIdle(void) {
     NCLRConfigureAudioSessionForVoice();
 }
 
-#pragma mark - Voice group panel
+#pragma mark - Voice session
 
-// Declared here: the sheets below present through it, but it is defined further down.
-static UIViewController *NCLRRootViewController(void);
-
-
-// The touch panel for SVC groups. It never calls the engine: it writes one command
-// line into Documents/config/nclrvoice-cmd.txt, which game/voice reads once a tick
-// (horizon-voice/src/command.rs). That keeps the app and the engine independent.
-static UIWindow *NCLRVoicePanelWindow;
-
-static void NCLRVoiceQueue(NSString *line) {
-    NSFileManager *files = NSFileManager.defaultManager;
-    NSString *directory = [NCLRDocuments() stringByAppendingPathComponent:@"config"];
-    [files createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
-    NSString *path = [directory stringByAppendingPathComponent:@"nclrvoice-cmd.txt"];
-    [line writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    NCLRLog(@"voice panel: %@", line);
-}
-
-static UIViewController *NCLRVoicePanelController(void) {
-    return NCLRVoicePanelWindow.rootViewController;
-}
-
-static void NCLRVoiceAskCreate(void) {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"建组"
-        message:@"给这个语音组起个名字" preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = @"组名";
-    }];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = @"密码（可留空）";
-        field.secureTextEntry = YES;
-    }];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"创建" style:UIAlertActionStyleDefault
-        handler:^(UIAlertAction *action) {
-            NSString *name = alert.textFields.firstObject.text ?: @"";
-            NSString *password = alert.textFields.lastObject.text ?: @"";
-            if (name.length == 0) return;
-            NCLRVoiceQueue([NSString stringWithFormat:@"create %@|%@", name, password]);
-        }]];
-    UIViewController *presenter = NCLRRootViewController();
-    if (presenter != nil) [presenter presentViewController:alert animated:YES completion:nil];
-}
-
-static void NCLRVoiceAskJoin(void) {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"加入组"
-        message:@"输入服务器列出的组名与密码" preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = @"组名";
-    }];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = @"密码（可留空）";
-        field.secureTextEntry = YES;
-    }];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"加入" style:UIAlertActionStyleDefault
-        handler:^(UIAlertAction *action) {
-            NSString *name = alert.textFields.firstObject.text ?: @"";
-            NSString *password = alert.textFields.lastObject.text ?: @"";
-            if (name.length == 0) return;
-            NCLRVoiceQueue([NSString stringWithFormat:@"join %@|%@", name, password]);
-        }]];
-    UIViewController *presenter = NCLRRootViewController();
-    if (presenter != nil) [presenter presentViewController:alert animated:YES completion:nil];
-}
-
-// Shows the engine's status file in-game, so the numbers do not need a trip to Files.
-static void NCLRVoiceShowStatus(void) {
-    NSString *path = [NCLRDocuments() stringByAppendingPathComponent:@"config/nclrvoice-status.txt"];
-    NSString *body = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
-    if (body.length == 0) {
-        body = @"(还没有状态文件：先进世界并连上服务器)";
-    }
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"语音状态"
-        message:body preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
-    UIViewController *presenter = NCLRRootViewController();
-    if (presenter != nil) [presenter presentViewController:alert animated:YES completion:nil];
-}
-
-static void NCLRVoiceMenu(void) {
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"语音聊天"
-        message:@"同组的人不受距离限制；轻点麦克风图标也可开关语音"
-        preferredStyle:UIAlertControllerStyleActionSheet];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"语音开关" style:UIAlertActionStyleDefault
-        handler:^(UIAlertAction *action) { NCLRVoiceQueue(@"toggle"); }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"建组" style:UIAlertActionStyleDefault
-        handler:^(UIAlertAction *action) { NCLRVoiceAskCreate(); }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"加入" style:UIAlertActionStyleDefault
-        handler:^(UIAlertAction *action) { NCLRVoiceAskJoin(); }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"离开" style:UIAlertActionStyleDestructive
-        handler:^(UIAlertAction *action) { NCLRVoiceQueue(@"leave"); }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"诊断信息" style:UIAlertActionStyleDefault
-        handler:^(UIAlertAction *action) { NCLRVoiceShowStatus(); }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    UIViewController *controller = NCLRRootViewController();
-    if (controller == nil) return;
-    // A sheet needs an anchor; aim at the middle of whatever we present from.
-    sheet.popoverPresentationController.sourceView = controller.view;
-    sheet.popoverPresentationController.sourceRect = CGRectMake(
-        CGRectGetMidX(controller.view.bounds), CGRectGetMidY(controller.view.bounds), 1.0, 1.0);
-    [controller presentViewController:sheet animated:YES completion:nil];
-}
-
-static UIViewController *NCLRRootViewController(void) {
-    for (UIWindow *window in UIApplication.sharedApplication.windows) {
-        if (window.windowLevel != UIWindowLevelNormal) continue;
-        UIViewController *controller = window.rootViewController;
-        if (controller == nil) continue;
-        while (controller.presentedViewController != nil) {
-            controller = controller.presentedViewController;
-        }
-        return controller;
-    }
-    return UIApplication.sharedApplication.keyWindow.rootViewController;
-}
-
-// The overlay must not swallow gameplay touches: only its own controls take them.
-@interface NCLRVoicePanelView : UIView
-@end
-@implementation NCLRVoicePanelView
-- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
-    for (UIView *view in self.subviews) {
-        if (view.hidden || view.alpha < 0.05) continue;
-        if (CGRectContainsPoint(view.frame, point)) return YES;
-    }
-    return NO;
-}
-@end
-
-// A long press opens the group menu; a tap toggles voice.
-@interface NCLRVoiceHoldTarget : NSObject
-@end
-@implementation NCLRVoiceHoldTarget
-- (void)hold:(UILongPressGestureRecognizer *)gesture {
-    if (gesture.state == UIGestureRecognizerStateBegan) NCLRVoiceMenu();
-}
-@end
-
-static UIButton *NCLRVoicePanelButton = nil;
-static NSTimer *NCLRVoicePanelTimer = nil;
-static NCLRVoiceHoldTarget *NCLRVoiceHold = nil;
-
-// The engine publishes the truth in Documents/config/nclrvoice-status.txt, so the icon
-// shows what the game does rather than what was last tapped.
-static BOOL NCLRVoiceStatusOn(void) {
-    NSString *path = [NCLRDocuments() stringByAppendingPathComponent:@"config/nclrvoice-status.txt"];
-    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
-    if (text == nil) return YES;
-    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
-        if ([line hasPrefix:@"voice_on="]) return [line hasSuffix:@"true"];
-    }
-    return YES;
-}
-
-static void NCLRVoicePanelRefresh(void) {
-    UIButton *button = NCLRVoicePanelButton;
-    if (button == nil) return;
-    BOOL on = NCLRVoiceStatusOn();
-    UIImage *image = [UIImage systemImageNamed:(on ? @"mic.fill" : @"mic.slash.fill")];
-    if (image != nil) {
-        [button setImage:image forState:UIControlStateNormal];
-    }
-    button.tintColor = on
-        ? UIColor.whiteColor
-        : [UIColor colorWithRed:1.0 green:0.45 blue:0.45 alpha:1.0];
-    button.backgroundColor = [UIColor colorWithWhite:0.0 alpha:(on ? 0.32 : 0.55)];
-}
-
-static void NCLRVoicePanelShowOnMain(BOOL show) {
-    if (!show) {
-        NCLRVoicePanelWindow.hidden = YES;
-        [NCLRVoicePanelTimer invalidate];
-        NCLRVoicePanelTimer = nil;
-        return;
-    }
-    if (NCLRVoicePanelWindow == nil) {
-        UIWindowScene *scene = nil;
-        for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
-            if (![candidate isKindOfClass:UIWindowScene.class]) continue;
-            if (candidate.activationState != UISceneActivationStateForegroundActive) continue;
-            scene = (UIWindowScene *)candidate;
-            break;
-        }
-        if (scene == nil) return;
-        UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene];
-        window.windowLevel = UIWindowLevelStatusBar + 1;
-        window.backgroundColor = UIColor.clearColor;
-        UIViewController *controller = [UIViewController new];
-        controller.view = [NCLRVoicePanelView new];
-        controller.view.backgroundColor = UIColor.clearColor;
-        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-        button.layer.cornerRadius = 29.0;
-        button.tintColor = UIColor.whiteColor;
-        button.imageView.contentMode = UIViewContentModeScaleAspectFit;
-        [button addAction:[UIAction actionWithHandler:^(UIAction *action) {
-            NCLRVoiceQueue(@"toggle");
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{ NCLRVoicePanelRefresh(); });
-        }] forControlEvents:UIControlEventTouchUpInside];
-        NCLRVoiceHold = [NCLRVoiceHoldTarget new];
-        UILongPressGestureRecognizer *hold =
-            [[UILongPressGestureRecognizer alloc] initWithTarget:NCLRVoiceHold action:@selector(hold:)];
-        hold.minimumPressDuration = 0.5;
-        [button addGestureRecognizer:hold];
-        [controller.view addSubview:button];
-        // Bottom-left, clear of the home indicator. The window itself is only as large as
-        // the button: a full-screen transparent window swallows the game's touches.
-        CGRect bounds = scene.coordinateSpace.bounds;
-        const CGFloat size = 58.0;
-        window.frame = CGRectMake(CGRectGetMinX(bounds) + 18.0,
-                                  CGRectGetMaxY(bounds) - 96.0, size, size);
-        button.frame = CGRectMake(0.0, 0.0, size, size);
-        window.rootViewController = controller;
-        NCLRVoicePanelButton = button;
-        NCLRVoicePanelWindow = window;
-    }
-    NCLRVoicePanelWindow.hidden = NO;
-    NCLRVoicePanelRefresh();
-    if (NCLRVoicePanelTimer == nil) {
-        NCLRVoicePanelTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES
-                                                               block:^(NSTimer *timer) {
-            NCLRVoicePanelRefresh();
-        }];
-    }
-}
-
-// The engine calls the audio-session hook from its tick thread; UIKit wants main.
-static void NCLRVoicePanelShow(BOOL show) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        NCLRVoicePanelShowOnMain(show);
-    });
-}
-
-// The voice subsystem calls this when it starts and stops. Exported so the engine, or a native
-// mod through dlsym(RTLD_MAIN_ONLY, "nclr_voice_audio_session"), can switch the session without
-// owning the AVAudioSession code. Does nothing until something calls it.
+// The engine calls this when the voice link starts and stops. No on-screen control: the
+// microphone is always live while the game runs and voice is simply on.
 void nclr_voice_audio_session(int active) {
     if (active) {
         NCLRConfigureAudioSessionForVoice();
-        NCLRVoicePanelShow(YES);
-    } else {
-        NCLRVoicePanelShow(NO);
-        if (NCLRGameAudioActive) {
-            NCLRConfigureAudioSessionForMixing();
-        }
+    } else if (NCLRGameAudioActive) {
+        NCLRConfigureAudioSessionForMixing();
     }
 }
 
@@ -821,6 +582,10 @@ int nclr_voice_mic_start(int sample_rate) {
     }
     AVAudioFormat *target = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:48000.0
                                                                            channels:1];
+    // One buffer, reused by every callback: allocating a PCM buffer a hundred times a
+    // second on the audio thread is exactly the kind of work that shows up as stutter.
+    AVAudioPCMBuffer *converted = [[AVAudioPCMBuffer alloc] initWithPCMFormat:target
+                                                               frameCapacity:8192];
     NCLRVoiceMicConverter = nil;
     if (fabs(format.sampleRate - 48000.0) > 0.5 || format.channelCount != 1) {
         NCLRVoiceMicConverter = [[AVAudioConverter alloc] initFromFormat:format toFormat:target];
@@ -837,11 +602,8 @@ int nclr_voice_mic_start(int sample_rate) {
             NCLRVoiceMicWrite(buffer.floatChannelData[0], (size_t)buffer.frameLength);
             return;
         }
-        AVAudioFrameCount capacity =
-            (AVAudioFrameCount)((double)buffer.frameLength * 48000.0 / format.sampleRate) + 128;
-        AVAudioPCMBuffer *converted = [[AVAudioPCMBuffer alloc] initWithPCMFormat:target
-                                                                    frameCapacity:capacity];
         if (converted == nil) return;
+        converted.frameLength = 0;
         __block BOOL supplied = NO;
         NSError *convertError = nil;
         AVAudioConverterInputBlock source =

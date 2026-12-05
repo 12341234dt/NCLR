@@ -1,32 +1,3 @@
-diff --git a/crates/horizon-client-input/src/actions.rs b/crates/horizon-client-input/src/actions.rs
-index ea178ce..3fe5123 100644
---- a/crates/horizon-client-input/src/actions.rs
-+++ b/crates/horizon-client-input/src/actions.rs
-@@ -95,7 +95,8 @@ actions! {
-     DebugNetworkCharts, "key.debug.networkCharts", None;
-     DebugLightmapTexture, "key.debug.lightmapTexture", None;
-     DebugImprovedTransparency, "key.debug.improvedTransparency", None;
--    Emote, "key.emote", Some(KeyCode::KeyB);
-+    Emote, "key.emote", Some(KeyCode::KeyV);
-+    Voice, "key.voice", Some(KeyCode::KeyB);
-     HotbarPrevious, "pad.hotbarPrevious", None;
-     HotbarNext, "pad.hotbarNext", None;
-     Radial, "pad.radial", None;
-diff --git a/crates/horizon-client-input/src/keybinds.rs b/crates/horizon-client-input/src/keybinds.rs
-index b08731f..2b17767 100644
---- a/crates/horizon-client-input/src/keybinds.rs
-+++ b/crates/horizon-client-input/src/keybinds.rs
-@@ -79,7 +79,9 @@ pub const MAPPINGS: &[(&str, &str, &str)] = &[
- /// (`MAPPINGS` is what the options parity harness compares with the pinned client).
- pub const HORIZON_MAPPINGS: &[(&str, &str, &str)] = &[
-     // The emote wheel (docs/cosmetics.md), on a key vanilla leaves free.
--    ("key.emote", "key.keyboard.b", "multiplayer"),
-+    ("key.emote", "key.keyboard.v", "multiplayer"),
-+    // Voice chat on or off: the key a player reaches for first.
-+    ("key.voice", "key.keyboard.b", "multiplayer"),
- ];
- /// Every mapping the game binds: vanilla's in `Options.keyMappings` order, then Horizon's.
- pub fn all_mappings() -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str)> {
 diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
 index 7b7a557..ea1e8dd 100644
 --- a/crates/horizon-client/Cargo.toml
@@ -40,7 +11,7 @@ index 7b7a557..ea1e8dd 100644
  horizon-engine-slots = { path = "../horizon-engine-slots" }
  horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 55bd735..a431025 100644
+index 55bd735..1245d46 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -111,6 +111,7 @@ pub mod points {
@@ -51,7 +22,7 @@ index 55bd735..a431025 100644
  use event_loop::EventLoopCtl;
  use hand::interact_location;
  pub(crate) use hit::Hit;
-@@ -1759,6 +1760,44 @@ struct Game<'a> {
+@@ -1759,6 +1760,42 @@ struct Game<'a> {
      attachment_indexes: attachment_index::Indexes,
      /// Connected to a server: the world comes from the network (game/network/remote/mod.rs).
      remote: Option<remote::Remote>,
@@ -91,12 +62,10 @@ index 55bd735..a431025 100644
 +    voice_mic_failures: u32,
 +    /// Ticks waited since the last `mic::start` attempt.
 +    voice_mic_wait: u32,
-+    /// Whether the microphone audio is actually sent (mute keeps capture alive).
-+    voice_transmit: bool,
      /// The current connection came from Realms (retained for reconnect).
      realm_session: bool,
      /// Replay playback (game/replay.rs), and Horizon Studio's editor on it (game/studio.rs).
-@@ -4483,6 +4522,7 @@ impl Game<'_> {
+@@ -4483,6 +4520,7 @@ impl Game<'_> {
      }
      fn tick(&mut self) -> Result<()> {
          self.expire_client_cracks();
@@ -104,7 +73,7 @@ index 55bd735..a431025 100644
          if self.agent.hold_server {
              return Ok(());
          }
-@@ -11065,6 +11105,26 @@ impl<'a> Game<'a> {
+@@ -11065,6 +11103,25 @@ impl<'a> Game<'a> {
              entity_initialization: Default::default(),
              attachment_indexes: Default::default(),
              remote: None,
@@ -127,29 +96,9 @@ index 55bd735..a431025 100644
 +            voice_mic_gain: 1.0,
 +            voice_mic_failures: 0,
 +            voice_mic_wait: 100,
-+            voice_transmit: true,
              realm_session: false,
              replay: Default::default(),
              studio: Default::default(),
-diff --git a/crates/horizon-client/src/game/interface/play_keys.rs b/crates/horizon-client/src/game/interface/play_keys.rs
-index a2fc208..f769ca5 100644
---- a/crates/horizon-client/src/game/interface/play_keys.rs
-+++ b/crates/horizon-client/src/game/interface/play_keys.rs
-@@ -168,10 +168,12 @@ impl Game<'_> {
-             }
-             KeyCode::KeyL if self.screen == Screen::Advancements => self.close_advancements(),
-             // key.emote (Horizon's): the emote wheel, a tap again closes it.
--            KeyCode::KeyB if self.screen == Screen::Playing && super::cosmetics::enabled() => {
-+            KeyCode::KeyV if self.screen == Screen::Playing && super::cosmetics::enabled() => {
-                 self.open_emote_wheel();
-             }
--            KeyCode::KeyB if self.screen == Screen::EmoteWheel => self.close_emote_wheel(None),
-+            KeyCode::KeyV if self.screen == Screen::EmoteWheel => self.close_emote_wheel(None),
-+            // key.voice: the microphone and the incoming voice, on or off.
-+            KeyCode::KeyB if self.screen == Screen::Playing => self.toggle_voice(),
-             KeyCode::Digit1
-             | KeyCode::Digit2
-             | KeyCode::Digit3
 diff --git a/crates/horizon-client/src/game/network/remote/mod.rs b/crates/horizon-client/src/game/network/remote/mod.rs
 index b1a918f..f016a8c 100644
 --- a/crates/horizon-client/src/game/network/remote/mod.rs
@@ -174,10 +123,10 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..a252d32
+index 0000000..998390d
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,364 @@
 +//! Simple Voice Chat client (game/voice): control-plane handshake, the UDP audio
 +//! link, playback through the engine's own mixer, microphone capture, and the
 +//! touch panel's group commands.
@@ -194,7 +143,7 @@ index 0000000..a252d32
 +const MOD_ID: &str = "nclrvoice";
 +
 +/// 状态文件里的构建标识，用于确认手机上跑的是哪一版。
-+const BUILD: &str = "svc22";
++const BUILD: &str = "svc23";
 +
 +impl super::Game<'_> {
 +    /// Once per tick: handshake, link, both audio directions, panel commands.
@@ -247,9 +196,7 @@ index 0000000..a252d32
 +        // The panel writes a file; polling it every tick is 20 opens a second for
 +        // nothing. Four times a second is imperceptible to the player.
 +        if self.voice_status_tick % 5 == 0 {
-+            self.pump_commands();
-+        }
-+        self.write_group_list();
++            }
 +        self.voice_status_tick = self.voice_status_tick.wrapping_add(1);
 +        if self.voice_status_tick % 20 == 1 {
 +            self.write_status();
@@ -274,17 +221,6 @@ index 0000000..a252d32
 +
 +    /// `key.voice` (B by default): microphone and incoming voice, on or off. Muting stops
 +    /// capture at once so a live microphone cannot keep sending, and drops what arrives.
-+    pub(super) fn toggle_voice(&mut self) {
-+        // Mute only stops what we send. The microphone itself stays open on purpose: the
-+        // player asked for the system's in-use indicator to stay lit, and restarting
-+        // AVAudioEngine on every toggle is what used to stall the game.
-+        self.voice_transmit = !self.voice_transmit;
-+        if !self.voice_transmit {
-+            self.voice_mic_pending.clear();
-+        }
-+        self.write_status();
-+    }
-+
 +    fn start_voice_link(&mut self, secret: &horizon_voice::control::SecretInfo) {
 +        let host = if secret.voice_host.is_empty() {
 +            self.server_address().map(str::to_owned)
@@ -422,11 +358,6 @@ index 0000000..a252d32
 +            let excess = self.voice_mic_pending.len() - backlog;
 +            self.voice_mic_pending.drain(..excess);
 +        }
-+        // Muted: keep draining the capture ring so unmuting does not replay old audio.
-+        if !self.voice_transmit {
-+            self.voice_mic_pending.clear();
-+            return;
-+        }
 +        // 20 ms frames; four per tick keeps up with real time on a 20 tps loop.
 +        for _ in 0..4 {
 +            if self.voice_mic_pending.len() < horizon_voice::codec::FRAME {
@@ -526,42 +457,6 @@ index 0000000..a252d32
 +    }
 +
 +    /// The touch panel writes `Documents/config/nclrvoice-cmd.txt`; take it once.
-+    fn pump_commands(&mut self) {
-+        let Some(home) = std::env::var_os("HORIZON_HOME") else { return };
-+        let path = std::path::PathBuf::from(home).join("config").join("nclrvoice-cmd.txt");
-+        let Ok(text) = std::fs::read_to_string(&path) else { return };
-+        let _ = std::fs::remove_file(&path);
-+        let Some(command) = horizon_voice::command::parse(&text) else { return };
-+        self.send_voice_command(command);
-+    }
-+
-+    fn send_voice_command(&mut self, command: horizon_voice::command::Command) {
-+        use horizon_voice::command::Command;
-+        match command {
-+            Command::Create { name, password } => {
-+                let payload = self.voice.create(
-+                    &name,
-+                    password.as_deref(),
-+                    horizon_voice::control::GROUP_TYPE_NORMAL,
-+                );
-+                if let Some(payload) = payload {
-+                    self.voice_send(horizon_voice::control::channel::CREATE_GROUP, payload);
-+                }
-+            }
-+            Command::Join { name, password } => {
-+                let Some(id) = self.voice.find_group(&name).map(|group| group.id) else { return };
-+                if let Some(payload) = self.voice.join(id, password.as_deref()) {
-+                    self.voice_send(horizon_voice::control::channel::SET_GROUP, payload);
-+                }
-+            }
-+            Command::Leave => {
-+                let payload = self.voice.leave();
-+                self.voice_send(horizon_voice::control::channel::LEAVE_GROUP, payload);
-+            }
-+            Command::Toggle => self.toggle_voice(),
-+        }
-+    }
-+
 +    fn voice_send(&mut self, channel: &str, data: Vec<u8>) {
 +        self.send(Serverbound::CustomPayload(CustomPayload {
 +            channel: channel.to_owned(),
@@ -570,32 +465,13 @@ index 0000000..a252d32
 +    }
 +
 +    /// The panel lists what the server offers; write it when it changes.
-+    fn write_group_list(&mut self) {
-+        if !self.voice.take_groups_dirty() {
-+            return;
-+        }
-+        let Some(home) = std::env::var_os("HORIZON_HOME") else { return };
-+        let directory = std::path::PathBuf::from(home).join("config");
-+        let _ = std::fs::create_dir_all(&directory);
-+        let mut text = String::new();
-+        for group in self.voice.groups() {
-+            let locked = if group.has_password { 1 } else { 0 };
-+            text.push_str(&format!(
-+                "{:032x}|{}|{}|{}\n",
-+                group.id, group.name, group.group_type, locked
-+            ));
-+        }
-+        let _ = std::fs::write(directory.join("nclrvoice-groups.txt"), text);
-+    }
-+
-+    /// A small status file, so a real device can be judged without the log.
 +    fn write_status(&mut self) {
 +        let Some(home) = std::env::var_os("HORIZON_HOME") else { return };
 +        let directory = std::path::PathBuf::from(home).join("config");
 +        let _ = std::fs::create_dir_all(&directory);
 +        let secret = self.voice.secret();
 +        let text = format!(
-+            "build={}\nlink={}\nauthenticated={}\nmic={}\ngroup={}\nudp_port={}\nrange={}\ngroups={}\nframes_sent={}\nsounds={}\npush_ok={}\nmic_peak={:.3}\nvoice_on={}\n",
++            "build={}\nlink={}\nauthenticated={}\nmic={}\ngroup={}\nudp_port={}\nrange={}\ngroups={}\nframes_sent={}\nsounds={}\npush_ok={}\nmic_peak={:.3}\n",
 +            BUILD,
 +            if self.voice_link.is_some() { "up" } else { "down" },
 +            self.voice_authenticated,
@@ -611,7 +487,6 @@ index 0000000..a252d32
 +            self.voice_sounds_received,
 +            self.voice_push_ok,
 +            self.voice_mic_peak,
-+            self.voice_transmit,
 +        );
 +        let _ = std::fs::write(directory.join("nclrvoice-status.txt"), text);
 +    }
