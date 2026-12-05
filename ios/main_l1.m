@@ -8715,6 +8715,9 @@ static void NCLRTextInputEndHook(void) {
 - (BOOL)application:(UIApplication *)application
     didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     NCLRInstallCrashHandlers();
+    // Build marker: proves which build is installed (the touch-bridge test
+    // builds print this; older builds do not).
+    NCLRLog(@"nclr build: touch-bridge-v4 (pointer-api flag, launcher guard)");
     NCLRLog(@"launch iOS %@ model %@", UIDevice.currentDevice.systemVersion,
             UIDevice.currentDevice.model);
     horizon_ios_set_text_input_hooks(NCLRTextInputBeginHook, NCLRTextInputEndHook);
