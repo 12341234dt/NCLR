@@ -1739,7 +1739,7 @@ index 78cfdee..b20da24 100644
      Startup {
          launch,
          options,
-@@ -47,6 +54,86 @@ pub fn prepare() -> Startup {
+@@ -47,6 +54,107 @@ pub fn prepare() -> Startup {
      }
  }
  
@@ -1797,6 +1797,27 @@ index 78cfdee..b20da24 100644
 +#[cfg(target_os = "ios")]
 +pub fn ios_pointer_hidden() -> bool {
 +    IOS_POINTER_HIDDEN.load(Ordering::SeqCst)
++}
++
++/// The shell's virtual-mouse drag is active: one finger is turning the view,
++/// so the touch layer must leave that finger's look to the drag instead of
++/// turning the camera a second time.
++#[cfg(target_os = "ios")]
++static IOS_VIRTUAL_MOUSE: AtomicBool = AtomicBool::new(false);
++
++#[cfg(target_os = "ios")]
++pub fn set_ios_virtual_mouse(active: bool) {
++    IOS_VIRTUAL_MOUSE.store(active, Ordering::SeqCst);
++}
++
++#[cfg(target_os = "ios")]
++pub fn ios_virtual_mouse() -> bool {
++    IOS_VIRTUAL_MOUSE.load(Ordering::SeqCst)
++}
++
++#[cfg(not(target_os = "ios"))]
++pub fn ios_virtual_mouse() -> bool {
++    false
 +}
 +
 +/// iOS startup: the app has no command line, so the shell supplies the resource
@@ -2113,7 +2134,26 @@ index 16664ff..6e5ecd6 100644
      /// The options `MouseHandler.turnPlayer` reads.
      pub(super) fn look_options(&self) -> LookOptions {
          LookOptions {
-@@ -55,6 +85,214 @@ impl Game<'_> {
+@@ -23,11 +53,16 @@ impl Game<'_> {
+     pub(super) fn apply_mouse_look(&mut self) {
+         let mut look = self.look_options();
+         let time = self.started.elapsed().as_secs_f64();
+-        let pointer = self.captured || self.agent_pointer;
++        let pointer = self.captured
++            || self.agent_pointer
++            || (cfg!(target_os = "ios") && crate::entry::ios_virtual_mouse());
+         let grabbed = pointer
+             && self.screen == Screen::Playing
+             && (self.player.is_some() || self.studio.flying());
+-        let active = self.focused || self.agent_pointer;
++        // iOS's one game window can be visible and receiving input before
++        // UIKit reports it as key (17/18), and the shell's mouse/virtual-mouse
++        // path already delivered the motion; don't drop it on the focus flag.
++        let active = self.focused || self.agent_pointer || cfg!(target_os = "ios");
+         if active
+             && grabbed
+             && mod_api::__private::listened(mod_api::HookId::CalculatePlayerTurn)
+@@ -55,6 +90,218 @@ impl Game<'_> {
          let zoom = self.zoom_turn_scale();
          self.turn_player(x * zoom, y * zoom);
      }
@@ -2178,7 +2218,11 @@ index 16664ff..6e5ecd6 100644
 +            // gesture. Drop any latch it left behind instead of mining again.
 +            self.touch.clear();
 +        }
-+        if turns != [0.0, 0.0] {
++        // The shell's virtual-mouse drag owns a one-finger look: it sends
++        // the motion itself, and turning here as well would be twice the
++        // finger's travel. Multi-touch and non-drag touches keep this path.
++        let virtual_mouse = cfg!(target_os = "ios") && crate::entry::ios_virtual_mouse();
++        if turns != [0.0, 0.0] && !virtual_mouse {
 +            let degrees = horizon_client_render::touch::camera_delta(
 +                turns,
 +                width,
@@ -2328,7 +2372,7 @@ index 16664ff..6e5ecd6 100644
      /// `Minecraft.pause`: a single-player game with a pausing screen open.
      pub(super) fn pauses_game(&self) -> bool {
          self.has_singleplayer_server()
-@@ -180,6 +418,16 @@ impl Game<'_> {
+@@ -180,6 +427,16 @@ impl Game<'_> {
              // InputQuirks.RESTORE_KEY_STATE_AFTER_MOUSE_GRAB is off (macOS).
              self.restore_held_keys();
          }
@@ -2345,7 +2389,7 @@ index 16664ff..6e5ecd6 100644
          let Some(window) = &self.window else { return };
          let size = self.renderer.as_ref().map_or_else(
              || window.inner_size().into(),
-@@ -326,11 +574,16 @@ impl Game<'_> {
+@@ -326,11 +583,16 @@ impl Game<'_> {
              );
          }
          // Outside a run, a window whose grab is the system's holds it exactly while the game
@@ -2964,6 +3008,25 @@ index 6a86a75..57db634 100644
              );
              let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
              let action = match (event.state, event.repeat) {
+@@ -461,11 +500,16 @@ impl ApplicationHandler for Game<'_> {
+     fn device_event(&mut self, event_loop: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+         // A composited view renders offscreen but its keyboard/mouse owner still
+         // controls a visible native window. A headless offscreen run never does.
++        // iOS delivers mouse motion to the one game window even before UIKit
++        // has marked it key (the 17/18 window timing above); a virtual-mouse
++        // drag must still turn the view, so the focus flag is not required
++        // there. A backgrounded app stops the loop, so no stale motion plays.
+         if self.pending_save.is_none()
+             && !self.scripted_run()
+             && !self.unclaimed_window
+-            && self.captured
+-            && self.focused
++            && (self.captured
++                || (cfg!(target_os = "ios") && crate::entry::ios_virtual_mouse()))
++            && (self.focused || cfg!(target_os = "ios"))
+             && self.keyboard_mouse
+             && (!self.options.offscreen || self.split_window)
+             && self.screen == Screen::Playing
 diff --git a/crates/horizon-hdr/Cargo.toml b/crates/horizon-hdr/Cargo.toml
 index bd16669..9d5ba23 100644
 --- a/crates/horizon-hdr/Cargo.toml
