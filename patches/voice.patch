@@ -183,7 +183,7 @@ index 0000000..1efcff9
 +Area roots are discovered; child folders belong to their module.
 diff --git a/crates/horizon-client/src/game/voice/mod.rs b/crates/horizon-client/src/game/voice/mod.rs
 new file mode 100644
-index 0000000..3d3b41f
+index 0000000..94a1fe1
 --- /dev/null
 +++ b/crates/horizon-client/src/game/voice/mod.rs
 @@ -0,0 +1,458 @@
@@ -203,7 +203,7 @@ index 0000000..3d3b41f
 +const MOD_ID: &str = "nclrvoice";
 +
 +/// 状态文件里的构建标识，用于确认手机上跑的是哪一版。
-+const BUILD: &str = "svc16";
++const BUILD: &str = "svc17";
 +
 +impl super::Game<'_> {
 +    /// Once per tick: handshake, link, both audio directions, panel commands.

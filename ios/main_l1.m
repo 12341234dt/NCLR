@@ -482,50 +482,38 @@ static void NCLRConfigureAudioSessionForMixing(void) {
     }
 }
 
-// Voice needs the microphone. PlayAndRecord with the voice-chat mode gets the system echo
-// canceller; DefaultToSpeaker keeps the output on the speaker instead of the earpiece, and
-// MixWithOthers keeps the behaviour the playback category had. Only while the game runs.
+// Voice needs the microphone. PlayAndRecord keeps it available; DefaultToSpeaker plus the
+// explicit override below puts the voice out of the loudspeaker. Only while the game runs.
 static void NCLRConfigureAudioSessionForVoice(void) {
     AVAudioSession *audio = AVAudioSession.sharedInstance;
     NSError *error = nil;
+    // PlayAndRecord alone keeps the microphone available; DefaultToSpeaker plus an
+    // explicit speaker override is what actually puts the voice out of the loudspeaker.
+    // No MixWithOthers (it routes PlayAndRecord to the earpiece on many devices) and no
+    // voice-chat mode (its echo canceller costs a core and squashes the volume).
     if (![audio setCategory:AVAudioSessionCategoryPlayAndRecord
-                withOptions:AVAudioSessionCategoryOptionDefaultToSpeaker |
-                            AVAudioSessionCategoryOptionMixWithOthers |
-                            AVAudioSessionCategoryOptionAllowBluetooth
+                withOptions:AVAudioSessionCategoryOptionDefaultToSpeaker
                       error:&error]) {
         NCLRLog(@"audio: voice session refused: %@", error.localizedDescription);
         return;
     }
-    [audio setMode:AVAudioSessionModeVoiceChat error:NULL];
-    // Voice is 48 kHz mono; asking for it keeps the microphone from handing us 44.1 kHz,
-    // which would play back at the wrong pitch.
+    [audio setMode:AVAudioSessionModeDefault error:NULL];
     [audio setPreferredSampleRate:48000.0 error:NULL];
     [audio setPreferredIOBufferDuration:0.02 error:NULL];
     error = nil;
     if (![audio setActive:YES error:&error]) {
         NCLRLog(@"audio: voice activation refused: %@", error.localizedDescription);
     }
-    // DefaultToSpeaker is only a preference in the voice-chat mode; override it so the
-    // voice comes out of the loudspeaker instead of the earpiece.
     error = nil;
     if (![audio overrideOutputAudioPort:AVAudioSessionPortOverrideSpeaker error:&error]) {
         NCLRLog(@"audio: speaker override refused: %@", error.localizedDescription);
     }
 }
 
-// Voice off: keep the category (so the game's own sound does not jump to the earpiece)
-// but leave the voice-chat mode, whose echo canceller keeps a DSP core busy the whole
-// time it is active.
+// Voice off: the same configuration. Nothing flips, so the game's own sound never
+// changes route, and there is no DSP to leave running.
 static void NCLRConfigureAudioSessionForVoiceIdle(void) {
-    AVAudioSession *audio = AVAudioSession.sharedInstance;
-    [audio setCategory:AVAudioSessionCategoryPlayAndRecord
-           withOptions:AVAudioSessionCategoryOptionDefaultToSpeaker |
-                       AVAudioSessionCategoryOptionMixWithOthers |
-                       AVAudioSessionCategoryOptionAllowBluetooth
-                 error:NULL];
-    [audio setMode:AVAudioSessionModeDefault error:NULL];
-    [audio setActive:YES error:NULL];
-    [audio overrideOutputAudioPort:AVAudioSessionPortOverrideSpeaker error:NULL];
+    NCLRConfigureAudioSessionForVoice();
 }
 
 #pragma mark - Voice group panel
