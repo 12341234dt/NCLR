@@ -39,15 +39,7 @@ jobs:
           done
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-      - name: Relax the Xcode 27 gate
-        run: |
-          set -euxo pipefail
-          # The upstream scripts hard-require Xcode 27. A hosted image ships the
-          # Xcode it ships; let actool itself decide whether it can read the
-          # Icon Composer source instead of failing on the version banner.
-          perl -0pi -e 's/^xcodebuild -version \| grep -E .*$/# xcode version gate relaxed for the hosted runner/m' ios/compile-app-icon.sh
-          grep -n "gate relaxed" ios/compile-app-icon.sh
-      - name: Validate Icon Composer assets
+      - name: Compile the app icon
         run: |
           set -euxo pipefail
           icon_test="$(mktemp -d)"
